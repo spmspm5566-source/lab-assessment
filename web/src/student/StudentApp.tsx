@@ -1,0 +1,315 @@
+// 學生：我的實驗 → 作答（步驟分頁：說明／題目／照片）→ 送出後學習分析
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.ts';
+import { Btn, Card, ErrorBox, Loading, Muted, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
+import { GradeBox, LETTERS, LineChart, PhotoModal, Tag, type Grade } from '../lab.tsx';
+
+interface ExpItem { expId: string; title: string; tag: string; description: string; open: boolean; total: number; done: number; state: string; score: number | null }
+
+export function StudentApp() {
+  const [expId, setExpId] = useState<string | null>(null);
+  if (expId) return <ExpView expId={expId} onBack={() => { setExpId(null); window.scrollTo(0, 0); }} />;
+  return <MyExps onOpen={setExpId} />;
+}
+
+function MyExps({ onOpen }: { onOpen: (id: string) => void }) {
+  const list = useLoad(() => call<ExpItem[]>('myExps'), []);
+  if (list.error) return <ErrorBox error={list.error} retry={list.reload} />;
+  if (!list.data) return <Loading />;
+  if (!list.data.length) return <Card><p className="py-8 text-center text-muted">目前沒有開放中的實驗。<br />老師開放實驗後會顯示在這裡。</p></Card>;
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      {list.data.map(e => {
+        const pct = e.state === 'submitted' ? 100 : e.total ? Math.round(e.done / e.total * 100) : 0;
+        return (
+          <Card key={e.expId} className="mb-0 flex flex-col">
+            <div className="flex flex-wrap items-center gap-2">
+              <Tag color="blue">{e.tag || '實驗'}</Tag>
+              {e.state === 'submitted' ? <Tag color="green">已送出 {e.score} 分</Tag> : e.state === 'in_progress' ? <Tag color="yellow">作答中 {e.done}/{e.total}</Tag> : <Tag>未開始</Tag>}
+            </div>
+            <h2 className="mt-2 text-lg font-bold">{e.title}</h2>
+            {e.description && <Muted>{e.description}</Muted>}
+            <div className="my-3 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-brand" style={{ width: pct + '%' }} /></div>
+            <Btn className="mt-auto" onClick={() => onOpen(e.expId)}>{e.state === 'submitted' ? '查看學習分析' : e.state === 'in_progress' ? '繼續作答 ➔' : '開始 ➔'}</Btn>
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------- 作答 ----------------
+interface Round { uploadId: string; round: number; uploadedAt: string; photoCount: number; status: string; aiMode: boolean; result: Grade | null }
+interface PhotoState { rounds: Round[]; canUpload: boolean; replace: boolean; roundsLeft: number; reason: string }
+interface Step {
+  id: string; type: 'info' | 'quiz' | 'photo'; title: string; content: any;
+  questions?: { id: string; stem: string; options: string[]; points: number }[];
+  photo?: PhotoState;
+}
+interface Exp { expId: string; title: string; tag: string; description: string; unlockMode: string; open: boolean; steps: Step[]; doneStepIds: string[]; answers: Record<string, number>; submitted: boolean; result: any }
+
+function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
+  const { toast, ask } = useUi();
+  const [x, setX] = useState<Exp | null>(null);
+  const [err, setErr] = useState<unknown>(null);
+  const [cur, setCur] = useState<number | 'result'>(0);
+  const [busy, setBusy] = useState('');
+
+  const load = useCallback(async (keep?: number | 'result') => {
+    try {
+      const e = await call<Exp>('getExp', { expId });
+      setX(e);
+      if (keep !== undefined) setCur(keep);
+      else if (e.submitted) setCur('result');
+      else { const first = e.steps.findIndex(s => !e.doneStepIds.includes(s.id)); setCur(first < 0 ? e.steps.length - 1 : first); }
+    } catch (e) { setErr(e); }
+  }, [expId]);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { window.scrollTo(0, 0); }, [cur]);
+
+  if (err) return <><ErrorBox error={err} /><Btn kind="plain" className="mt-3" onClick={onBack}>← 回我的實驗</Btn></>;
+  if (!x) return <Loading />;
+
+  const isDone = (s: Step) => x.doneStepIds.includes(s.id);
+  const unlocked = (i: number) => x.submitted || x.unlockMode === 'free' || x.steps.slice(0, i).every(isDone);
+  const next = (done: string[]) => {
+    const i = cur as number;
+    const n = x.steps.findIndex((s, k) => k > i && !done.includes(s.id));
+    setCur(n >= 0 ? n : Math.min(i + 1, x.steps.length - 1));
+  };
+  const run = async (label: string, fn: () => Promise<void>) => {
+    setBusy(label);
+    try { await fn(); } catch (e) { toast(errMsg(e)); } finally { setBusy(''); }
+  };
+  const submitAll = async (before?: () => Promise<unknown>) => {
+    if (!await ask('送出後就不能再修改答案（照片若老師批改後還有次數，仍可重新上傳），確定要送出嗎？', '確定送出')) return;
+    await run('送出中…', async () => {
+      if (before) await before();
+      await call('submit', { expId });
+      await load('result');
+    });
+  };
+  const st = cur === 'result' ? null : x.steps[cur];
+
+  return (
+    <div>
+      <button type="button" className="mb-2 text-brand" onClick={onBack}>← 我的實驗</button>
+      <Card>
+        <Tag color="blue">{x.tag || '實驗'}</Tag>
+        <h2 className="mt-1 text-xl font-bold">🔬 {x.title}</h2>
+        {x.description && <Muted>{x.description}</Muted>}
+        {!x.open && !x.submitted && <p className="mt-2 text-red-700">這個實驗目前沒有開放。</p>}
+      </Card>
+      <nav className="mb-3 flex gap-2 overflow-x-auto pb-1">
+        {x.steps.map((s, i) => (
+          <button key={s.id} type="button" disabled={!unlocked(i)} onClick={() => setCur(i)}
+            className={cx('flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[15px]',
+              cur === i ? 'border-brand bg-brand text-white' : isDone(s) ? 'border-green-300 bg-green-50 text-green-800' : 'border-line bg-white',
+              !unlocked(i) && 'cursor-not-allowed opacity-50')}>
+            <span className={cx('grid h-6 w-6 place-items-center rounded-full text-xs', cur === i ? 'bg-white/25' : 'bg-slate-100')}>{i}</span>
+            {isDone(s) && '✓ '}{s.title}
+          </button>
+        ))}
+        {x.submitted && (
+          <button type="button" onClick={() => setCur('result')} className={cx('flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3', cur === 'result' ? 'border-brand bg-brand text-white' : 'border-green-300 bg-green-50 text-green-800')}>★ 學習分析</button>
+        )}
+      </nav>
+      <Card>
+        {cur === 'result' && x.result && <Result r={x.result} />}
+        {st?.type === 'info' && <InfoStep key={st.id} st={st} no={cur as number} done={isDone(st)} readOnly={x.submitted} busy={!!busy}
+          onNext={() => run('', async () => { const d = isDone(st) ? x.doneStepIds : await call<string[]>('completeInfo', { expId, stepId: st.id }); setX({ ...x, doneStepIds: d }); next(d); })} />}
+        {st?.type === 'quiz' && <QuizStep key={st.id} st={st} no={cur as number} x={x} setX={setX} busy={!!busy} isLast={cur === x.steps.length - 1}
+          onNext={answers => run('', async () => { const d = await call<string[]>('saveAnswers', { expId, stepId: st.id, answers, complete: true }); setX(v => v && { ...v, doneStepIds: d }); next(d); })}
+          onSubmit={answers => submitAll(() => call('saveAnswers', { expId, stepId: st.id, answers, complete: true }))} />}
+        {st?.type === 'photo' && <PhotoStep key={st.id} st={st} no={cur as number} x={x} isLast={cur === x.steps.length - 1} setBusy={setBusy}
+          onUploaded={async (res: any) => {
+            if (x.submitted) await load(cur);
+            else setX(v => v && { ...v, doneStepIds: res.doneStepIds, steps: v.steps.map(s => (s.id === st.id ? { ...s, photo: res.photo } : s)) });
+          }}
+          onNext={() => next(x.doneStepIds)} onSubmit={() => submitAll()} />}
+      </Card>
+      {busy && <div className="fixed inset-0 z-50 grid place-items-center bg-black/30"><div className="max-w-xs rounded-2xl bg-white p-5 text-center shadow-xl"><div className="mb-2 text-3xl">⏳</div>{busy}</div></div>}
+    </div>
+  );
+}
+
+const StepTitle = ({ no, title }: { no: number; title: string }) => <h2 className="mb-3 text-lg font-bold"><span className="mr-2 rounded-lg bg-brand-soft px-2 py-0.5 text-sm text-brand">步驟 {no}</span>{title}</h2>;
+
+function InfoStep({ st, no, done, readOnly, busy, onNext }: { st: Step; no: number; done: boolean; readOnly: boolean; busy: boolean; onNext: () => void }) {
+  const { toast } = useUi();
+  const [ack, setAck] = useState(done);
+  return (
+    <>
+      <StepTitle no={no} title={st.title} />
+      <div className="stem rounded-xl bg-amber-50 p-4">{st.content.text}</div>
+      <label className="my-4 flex cursor-pointer items-center gap-2 rounded-xl bg-slate-50 p-3">
+        <input type="checkbox" className="h-5 w-5" checked={ack} disabled={done} onChange={e => setAck(e.target.checked)} /> 我已閱讀全部資訊
+      </label>
+      {!readOnly && <Btn className="w-full" disabled={busy} onClick={() => (ack ? onNext() : toast('請先勾選「我已閱讀全部資訊」'))}>確認已閱讀，前往下一步 ➔</Btn>}
+    </>
+  );
+}
+
+function QuizStep({ st, no, x, setX, busy, isLast, onNext, onSubmit }: {
+  st: Step; no: number; x: Exp; setX: (f: (v: Exp | null) => Exp | null) => void; busy: boolean; isLast: boolean;
+  onNext: (a: Record<string, number>) => void; onSubmit: (a: Record<string, number>) => void;
+}) {
+  const { toast } = useUi();
+  const [saved, setSaved] = useState('');
+  const timer = useRef(0);
+  const qs = st.questions || [];
+  const mine = () => Object.fromEntries(qs.filter(q => x.answers[q.id] !== undefined).map(q => [q.id, x.answers[q.id]]));
+  // 用 ref 累積：連點兩題（還沒重新繪製）時不會互相蓋掉
+  const latest = useRef(x.answers);
+  const choose = (qid: string, k: number) => {
+    if (x.submitted) return;
+    const answers = { ...latest.current, [qid]: k };
+    latest.current = answers;
+    setX(v => v && { ...v, answers });
+    setSaved('儲存中…');
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      const a = Object.fromEntries(qs.filter(q => answers[q.id] !== undefined).map(q => [q.id, answers[q.id]]));
+      call('saveAnswers', { expId: x.expId, stepId: st.id, answers: a, complete: false })
+        .then(() => setSaved('已自動儲存 ' + new Date().toTimeString().slice(0, 5)), e => setSaved('沒有存到：' + errMsg(e)));
+    }, 800);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const go = (fn: (a: Record<string, number>) => void) => {
+    clearTimeout(timer.current);
+    const missing = qs.map((q, i) => (x.answers[q.id] === undefined ? i + 1 : 0)).filter(Boolean);
+    if (missing.length) return toast('還有第 ' + missing.join('、') + ' 題沒作答');
+    fn(mine());
+  };
+  return (
+    <>
+      <StepTitle no={no} title={st.title} />
+      {st.content.intro && <Muted className="mb-2">{st.content.intro}</Muted>}
+      <LineChart cfg={st.content.chart} />
+      {qs.map((q, j) => (
+        <div key={q.id} className="my-4">
+          <div className="stem mb-2 font-medium">{j + 1}. {q.stem}</div>
+          <div className="grid gap-2">
+            {q.options.map((o, k) => {
+              const on = x.answers[q.id] === k;
+              return (
+                <button key={k} type="button" disabled={x.submitted} onClick={() => choose(q.id, k)}
+                  className={cx('min-h-12 rounded-xl border px-3 py-2 text-left', on ? 'border-brand bg-brand-soft font-medium text-brand' : 'border-line bg-white hover:bg-slate-50', x.submitted && 'cursor-default')}>
+                  {LETTERS[k]}. {o}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      {!x.submitted && <>
+        <p className="mb-2 h-5 text-sm text-muted">{saved}</p>
+        {isLast
+          ? <Btn className="w-full bg-ok" disabled={busy} onClick={() => go(onSubmit)}>確認送出全部作答並查看分析 ✅</Btn>
+          : <Btn className="w-full" disabled={busy} onClick={() => go(onNext)}>完成本頁，前往下一步 ➔</Btn>}
+      </>}
+    </>
+  );
+}
+
+function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }: {
+  st: Step; no: number; x: Exp; isLast: boolean; setBusy: (s: string) => void; onUploaded: (r: unknown) => Promise<void>; onNext: () => void; onSubmit: () => void;
+}) {
+  const { toast } = useUi();
+  const c = st.content, ph = st.photo || { rounds: [], canUpload: false, replace: false, roundsLeft: 0, reason: '' };
+  const [picks, setPicks] = useState<(Pick | undefined)[]>([]);
+  const [view, setView] = useState<(() => Promise<string[]>) | null>(null);
+  const pick = async (k: number, f: File | undefined) => {
+    if (!f) return;
+    try { const p = await compressImage(f); setPicks(v => { const n = [...v]; n[k] = p; return n; }); } catch (e) { toast(errMsg(e)); }
+  };
+  const upload = async () => {
+    setBusy(c.gradingMode !== 'manual' ? '上傳中，完成後 AI 會馬上批改，約 10～40 秒，請不要關閉畫面…' : '上傳中…');
+    try {
+      const res: any = await uploadPhotos(x.expId, st.id, picks as Pick[]);
+      setPicks([]);
+      await onUploaded(res);
+      toast(res.ai?.published ? '上傳成功！AI 已批改完成，結果在下方。' : res.ai ? '上傳成功！這次要等老師確認後才會顯示結果。' : '上傳成功！等老師批改後會顯示結果。');
+    } catch (e) { toast(errMsg(e)); } finally { setBusy(''); }
+  };
+  const ready = picks.filter(Boolean).length === c.photoCount;
+  const done = x.doneStepIds.includes(st.id);
+  return (
+    <>
+      <StepTitle no={no} title={st.title} />
+      {c.prompt && <div className="mb-2 rounded-xl bg-amber-50 p-3">📸 {c.prompt}</div>}
+      <Muted>
+        評分項目：{c.rubric.map((r: any) => `${r.name}（${r.points} 分）`).join('、')}｜需上傳 {c.photoCount} 張｜批改後可重新上傳 {c.maxRetries} 次
+        {c.gradingMode === 'ai' ? '｜🤖 上傳後 AI 會立即批改' : c.gradingMode === 'ai_review' ? '｜🤖 AI 初評後由老師確認' : ''}
+      </Muted>
+      {[...ph.rounds].reverse().map(r => (
+        <div key={r.uploadId} className="mt-3 rounded-xl border border-line p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <b>第 {r.round} 次上傳</b><span className="text-sm text-muted">{fmtTime(r.uploadedAt)}</span>
+            {r.status === 'published' ? <Tag color="green">{r.result?.gradedBy === 'AI' ? '🤖 AI 已批改' : '已批改'}</Tag> : <Tag color="yellow">等待老師批改</Tag>}
+            <Btn small kind="plain" className="ml-auto" onClick={() => setView(() => () => photosOf(r.uploadId))}>🖼️ 看照片</Btn>
+          </div>
+          {r.status === 'published' ? <GradeBox g={r.result} /> : <Muted className="mt-1">已上傳成功，老師批改後會在這裡顯示結果。</Muted>}
+        </div>
+      ))}
+      {ph.canUpload ? (
+        <div className="mt-4 rounded-xl border-2 border-dashed border-brand/40 p-3">
+          <h3 className="font-bold">{ph.rounds.length ? (ph.replace ? `🔄 換一張照片（取代第 ${ph.rounds[ph.rounds.length - 1].round} 次）` : `🔁 修正後重新上傳（第 ${ph.rounds.length + 1} 次）`) : '⬆️ 上傳照片'}</h3>
+          {ph.reason && <Muted>{ph.reason}</Muted>}
+          <div className="my-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {Array.from({ length: c.photoCount }, (_, k) => (
+              <label key={k} className="relative grid aspect-[3/4] cursor-pointer place-items-center overflow-hidden rounded-xl border border-line bg-slate-50 text-center text-muted">
+                {picks[k] ? <img src={picks[k]!.preview} alt="" className="h-full w-full object-contain" /> : <span>📷 第 {k + 1} 張<br /><small>點這裡拍照或選照片</small></span>}
+                {picks[k] && !picks[k]!.portrait && <span className="absolute bottom-1 left-1 right-1 rounded bg-amber-100 px-1 text-xs text-amber-800">⚠️ 看起來是橫拍</span>}
+                <input type="file" accept="image/*" capture="environment" className="hidden" onChange={e => { pick(k, e.target.files?.[0]); e.target.value = ''; }} />
+              </label>
+            ))}
+          </div>
+          <Btn className="w-full" disabled={!ready} onClick={upload}>上傳 {c.photoCount} 張照片</Btn>
+        </div>
+      ) : ph.reason ? <Muted className="mt-3">{ph.reason}</Muted> : null}
+      {!x.submitted && done && (
+        isLast ? <Btn className="mt-4 w-full bg-ok" onClick={onSubmit}>確認送出全部作答並查看分析 ✅</Btn>
+          : <Btn className="mt-4 w-full" onClick={() => { setPicks([]); onNext(); }}>前往下一步 ➔</Btn>
+      )}
+      <PhotoModal load={view} onClose={() => setView(null)} />
+    </>
+  );
+}
+
+function Result({ r }: { r: any }) {
+  const ch: number | null = r.change;
+  return (
+    <>
+      <h2 className="text-xl font-bold">🎉 已送出！學習分析如下</h2>
+      <p className="my-2 font-medium">{r.comment}</p>
+      <div className="my-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {(r.photos || []).map((p: any) => <Stat key={p.stepId} k={'📷 ' + p.title} v={p.status === 'published' ? `${p.score} / ${p.max}` : <span className="text-amber-700">待批改</span>} />)}
+        {r.pages.map((p: any) => <Stat key={p.stepId} k={p.title} v={`${p.score} / ${p.max}`} />)}
+        <Stat k="總分" v={`${r.total} / ${r.max}`} strong />
+        {ch !== null && <Stat k={<>前後測變化<br /><small>{r.changeLabel}</small></>} v={<span className={ch < 0 ? 'text-amber-700' : 'text-green-700'}>{ch > 0 ? '+' + ch : ch} 題</span>} />}
+      </div>
+      {(r.photos || []).map((p: any) => (
+        <div key={p.stepId}>
+          <h3 className="mb-1 mt-5 font-bold">📷 {p.title} 批改結果</h3>
+          {p.status === 'published' ? <><GradeBox g={p} />{p.waitingNewer && <Muted className="mt-1">⏳ 新上傳的照片還在等老師批改。</Muted>}</> : <Muted>⏳ 照片已上傳，等老師批改後這裡會顯示結果。</Muted>}
+        </div>
+      ))}
+      {r.pages.map((p: any, n: number) => (
+        <div key={p.stepId}>
+          <h3 className="mb-1 mt-5 font-bold">{n + 1}、{p.title} 結果與解析</h3>
+          {p.items.map((it: any) => (
+            <div key={it.no} className={cx('my-2 rounded-xl border-l-4 p-3', it.correct ? 'border-green-500 bg-green-50' : 'border-red-500 bg-red-50')}>
+              <b>第 {it.no} 題：{it.correct ? '✅ 答對' : '❌ 答錯'}</b>（作答：{it.chosen === null ? '未作答' : LETTERS[it.chosen]}｜正解：{LETTERS[it.answer]}）
+              <div className="stem mt-1 text-[15px]">{it.stem}</div>
+              {it.explanation && <div className="mt-1 text-[15px]">💡 {it.explanation}</div>}
+            </div>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+const Stat = ({ k, v, strong }: { k: React.ReactNode; v: React.ReactNode; strong?: boolean }) => (
+  <div className={cx('rounded-xl p-3', strong ? 'bg-brand-soft' : 'bg-slate-50')}><div className="text-sm text-muted">{k}</div><div className="text-xl font-bold">{v}</div></div>
+);

@@ -1,0 +1,1377 @@
+<script>
+(function () {
+  'use strict';
+
+  // ---------- 小工具 ----------
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // 有些瀏覽器設定（如封鎖第三方 Cookie）會禁止 iframe 使用 sessionStorage，改用記憶體保存
+  const store = (function () {
+    try { const s = window.sessionStorage; s.setItem('__t', '1'); s.removeItem('__t'); return s; }
+    catch (e) {
+      const m = {};
+      return { getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } };
+    }
+  })();
+
+  const state = {
+    token: store.getItem('token') || '',
+    role: store.getItem('role') || '',
+    profile: JSON.parse(store.getItem('profile') || 'null'),
+    login: { schools: [], classes: [] },
+    classes: [],
+    currentClass: null,
+    pwReturn: null
+  };
+
+  /** 呼叫後端：call('fnName', arg1, arg2) → Promise */
+  function call(fn) {
+    const args = Array.prototype.slice.call(arguments, 1);
+    showBusy(true);
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(r => { showBusy(false); resolve(r); })
+        .withFailureHandler(err => {
+          showBusy(false);
+          const msg = (err && err.message) ? err.message : String(err);
+          if (/登入已逾時|請先登入/.test(msg)) { clearSession(); show('v-login'); }
+          toast(msg, true);
+          if (err && typeof err === 'object') err.__shown = true;
+          reject(err);
+        })[fn].apply(null, args);
+    });
+  }
+
+  /** 背景呼叫（不顯示轉圈、失敗才提示），用於自動暫存。 */
+  function callQuiet(fn) {
+    const args = Array.prototype.slice.call(arguments, 1);
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(err => {
+          toast((err && err.message) || String(err), true);
+          if (err && typeof err === 'object') err.__shown = true;
+          reject(err);
+        })[fn].apply(null, args);
+    });
+  }
+
+  let busyCount = 0;
+  function showBusy(on) {
+    busyCount = Math.max(0, busyCount + (on ? 1 : -1));
+    $('busy').classList.toggle('hidden', busyCount === 0);
+    if (busyCount === 0) $('busy-msg').textContent = '';
+  }
+  function busyMsg(text) { $('busy-msg').textContent = text || ''; }
+
+  let toastTimer;
+  function toast(msg, isErr) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.toggle('error', !!isErr);
+    t.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add('hidden'), isErr ? 6000 : 3000);
+  }
+
+  function confirmBox(text) {
+    return new Promise(resolve => {
+      $('confirm-text').textContent = text;
+      $('confirm-modal').classList.remove('hidden');
+      const done = v => {
+        $('confirm-modal').classList.add('hidden');
+        $('confirm-yes').onclick = $('confirm-no').onclick = null;
+        resolve(v);
+      };
+      $('confirm-yes').onclick = () => done(true);
+      $('confirm-no').onclick = () => done(false);
+    });
+  }
+
+  function show(viewId) {
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
+    window.scrollTo(0, 0);
+  }
+
+  function saveSession(res) {
+    state.token = res.token; state.role = res.role; state.profile = res.profile;
+    store.setItem('token', res.token);
+    store.setItem('role', res.role);
+    store.setItem('profile', JSON.stringify(res.profile));
+  }
+
+  function clearSession() {
+    state.token = ''; state.role = ''; state.profile = null;
+    ['token', 'role', 'profile'].forEach(k => store.removeItem(k));
+  }
+
+  function logout() {
+    const tk = state.token;
+    clearSession();
+    google.script.run.logout(tk);
+    show('v-login');
+  }
+
+  const modeText = m => m === 'google' ? '<span class="tag blue">Google 帳號</span>' : '<span class="tag gray">座號＋密碼</span>';
+
+  // ---------- 登入頁 ----------
+  function setLoginTab(tab) {
+    document.querySelectorAll('#v-login .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    $('login-stu').classList.toggle('hidden', tab !== 'stu');
+    $('login-tch').classList.toggle('hidden', tab !== 'tch');
+  }
+
+  function loadLoginOptions() {
+    return call('getLoginOptions').then(opt => {
+      state.login = opt;
+      $('ls-school').innerHTML = '<option value="">-- 請選擇學校 --</option>' +
+        opt.schools.map(s => '<option value="' + esc(s.schoolId) + '">' + esc(s.name) + '</option>').join('');
+      $('dl-schools').innerHTML = opt.schools.map(s => '<option value="' + esc(s.name) + '">').join('');
+    });
+  }
+
+  function onSchoolChange() {
+    const sid = $('ls-school').value;
+    const list = state.login.classes.filter(c => c.schoolId === sid);
+    $('ls-class').innerHTML = '<option value="">-- 請選擇班級 --</option>' +
+      list.map(c => '<option value="' + esc(c.classId) + '">' + esc(c.className) + '</option>').join('');
+    $('ls-class').disabled = !sid;
+    $('ls-seat').innerHTML = '<option value="">-- 先選班級 --</option>';
+    $('ls-seat').disabled = true;
+    setStudentLoginMode('password');
+  }
+
+  function onClassChange() {
+    const cid = $('ls-class').value;
+    const cls = state.login.classes.find(c => c.classId === cid);
+    setStudentLoginMode(cls ? cls.loginMode : 'password');
+    if (!cid) { $('ls-seat').disabled = true; return; }
+    if (cls && cls.loginMode === 'google') return;
+    call('getClassSeats', cid).then(seats => {
+      $('ls-seat').innerHTML = '<option value="">-- 請選擇座號 --</option>' +
+        seats.map(s => '<option value="' + esc(s.seat) + '">' + esc(s.seat) + ' 號　' + esc(s.maskedName) + '</option>').join('');
+      $('ls-seat').disabled = false;
+    });
+  }
+
+  function setStudentLoginMode(mode) {
+    $('ls-pw-wrap').classList.toggle('hidden', mode === 'google');
+    $('ls-google-wrap').classList.toggle('hidden', mode !== 'google');
+    $('ls-seat').parentElement.classList.toggle('hidden', mode === 'google');
+  }
+
+  function studentLogin() {
+    const cid = $('ls-class').value, seat = $('ls-seat').value, pw = $('ls-pw').value;
+    if (!cid || !seat) return toast('請選擇學校、班級和座號。', true);
+    if (!pw) return toast('請輸入密碼。', true);
+    call('studentLogin', cid, seat, pw).then(afterStudentLogin);
+  }
+
+  function afterStudentLogin(res) {
+    saveSession(res);
+    $('ls-pw').value = '';
+    if (res.mustChangePw) {
+      openChangePw('第一次登入，請先把老師給的密碼改成你自己的密碼。', 'v-student');
+    } else {
+      enterStudent();
+    }
+  }
+
+  function teacherLogin() {
+    const acc = $('lt-acc').value.trim(), pw = $('lt-pw').value;
+    if (!acc || !pw) return toast('請輸入帳號和密碼。', true);
+    call('teacherLogin', acc, pw).then(res => { $('lt-pw').value = ''; saveSession(res); enterTeacher(); });
+  }
+
+  // ---------- 修改密碼 ----------
+  function openChangePw(hint, returnView) {
+    state.pwReturn = returnView;
+    $('cp-hint').textContent = hint || '';
+    ['cp-old', 'cp-new', 'cp-new2'].forEach(id => { $(id).value = ''; });
+    $('cp-cancel').classList.toggle('hidden', !!hint && /第一次/.test(hint));
+    show('v-changepw');
+  }
+
+  function submitChangePw() {
+    const o = $('cp-old').value, n = $('cp-new').value, n2 = $('cp-new2').value;
+    if (n !== n2) return toast('兩次輸入的新密碼不一樣。', true);
+    if (n.length < 6) return toast('新密碼至少 6 個字元。', true);
+    const fn = state.role === 'student' ? 'studentChangePassword' : 'teacherChangePassword';
+    call(fn, state.token, o, n).then(() => {
+      toast('密碼已更新。');
+      if (state.pwReturn === 'v-student') enterStudent(); else enterTeacher();
+    });
+  }
+
+  // ---------- 學生 ----------
+  function enterStudent() {
+    const p = state.profile || {};
+    $('st-profile').textContent = '👤 ' + [p.schoolName, p.className + ' 班', p.seat + ' 號', p.name].join('｜');
+    show('v-student');
+    loadStudentExps();
+  }
+
+  // ---------- 教師 ----------
+  function enterTeacher() {
+    const p = state.profile || {};
+    $('tc-who').textContent = p.name + '（' + p.account + '）' + (state.role === 'admin' ? '・管理員' : '');
+    document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', state.role !== 'admin'));
+    setTeacherTab('exps');
+    show('v-teacher');
+    loadClasses();
+    loadTemplates();
+    loadLoginOptions().catch(() => {});
+  }
+
+  function setTeacherTab(tab) {
+    document.querySelectorAll('[data-ttab]').forEach(b => b.classList.toggle('active', b.dataset.ttab === tab));
+    $('tt-exps').classList.toggle('hidden', tab !== 'exps');
+    $('tt-classes').classList.toggle('hidden', tab !== 'classes');
+    $('tt-teachers').classList.toggle('hidden', tab !== 'teachers');
+    $('tt-grade').classList.toggle('hidden', tab !== 'grade');
+    $('tt-ai').classList.toggle('hidden', tab !== 'ai');
+    if (tab === 'teachers') loadTeachers();
+    if (tab === 'ai') loadAiSettings();
+    if (tab === 'grade') { closeGrader(); loadGradeList(); }
+    if (tab === 'exps') { closeEditor(); loadExps(); }
+  }
+
+  function loadClasses() {
+    return call('t_listClasses', state.token).then(list => {
+      state.classes = list;
+      $('cls-empty').classList.toggle('hidden', list.length > 0);
+      const isAdmin = state.role === 'admin';
+      $('cls-body').innerHTML = list.map(c =>
+        '<tr><td>' + esc(c.schoolName) + '</td><td><b>' + esc(c.className) + '</b></td><td>' + modeText(c.loginMode) +
+        '</td><td>' + c.studentCount + ' 人</td>' + (isAdmin ? '<td>' + esc(c.ownerName) + '</td>' : '<td class="hidden"></td>') +
+        '<td><button class="btn small" data-open="' + esc(c.classId) + '">管理</button></td></tr>').join('');
+      if (state.currentClass) {
+        const still = list.find(c => c.classId === state.currentClass.classId);
+        if (still) { state.currentClass = still; renderClassHead(); } else closeClass();
+      }
+    });
+  }
+
+  function createClass() {
+    const data = { schoolName: $('nc-school').value.trim(), className: $('nc-class').value.trim(), loginMode: $('nc-mode').value };
+    if (!data.schoolName || !data.className) return toast('請輸入學校和班級。', true);
+    call('t_createClass', state.token, data).then(classId => {
+      toast('班級已建立。');
+      $('nc-class').value = '';
+      loadClasses().then(() => openClass(classId));
+      loadLoginOptions().catch(() => {});
+    });
+  }
+
+  function openClass(classId) {
+    const c = state.classes.find(x => x.classId === classId);
+    if (!c) return;
+    state.currentClass = c;
+    renderClassHead();
+    $('cd-roster').value = '';
+    $('cls-detail').classList.remove('hidden');
+    loadStudents();
+    $('cls-detail').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function renderClassHead() {
+    const c = state.currentClass;
+    $('cd-title').textContent = '🏫 ' + c.schoolName + '　' + c.className + ' 班';
+    $('cd-name').value = c.className;
+    $('cd-mode').value = c.loginMode;
+  }
+
+  function closeClass() {
+    state.currentClass = null;
+    $('cls-detail').classList.add('hidden');
+  }
+
+  function loadStudents() {
+    const c = state.currentClass;
+    return call('t_listStudents', state.token, c.classId).then(list => {
+      $('cd-count').textContent = '（' + list.length + ' 人）';
+      $('cd-body').innerHTML = list.length ? list.map(s =>
+        '<tr><td>' + esc(s.seat) + '</td><td>' + esc(s.name) + '</td><td>' + (esc(s.email) || '<span class="muted">—</span>') + '</td><td>' +
+        (c.loginMode === 'google' ? '<span class="tag blue">Google</span>'
+          : (s.mustChangePw ? '<span class="tag yellow">尚未改密碼</span>' : '<span class="tag green">已改密碼</span>')) +
+        '</td><td><button class="btn small" data-reset="' + esc(s.studentId) + '">重設密碼</button>' +
+        '<button class="btn small danger" data-del="' + esc(s.studentId) + '" data-label="' + esc(s.seat + ' 號 ' + s.name) + '">刪除</button></td></tr>'
+      ).join('') : '<tr><td colspan="5" class="muted">尚無學生，請在上方匯入名單。</td></tr>';
+    });
+  }
+
+  function saveClass() {
+    const c = state.currentClass;
+    call('t_updateClass', state.token, c.classId, { className: $('cd-name').value.trim(), loginMode: $('cd-mode').value })
+      .then(() => { toast('已儲存。'); loadClasses().then(loadStudents); });
+  }
+
+  function importRoster() {
+    const c = state.currentClass;
+    const text = $('cd-roster').value;
+    if (!text.trim()) return toast('請先貼上名單。', true);
+    const mode = document.querySelector('input[name="cd-imode"]:checked').value;
+    const go = () => call('t_importStudents', state.token, c.classId, text, mode).then(r => {
+      toast('匯入完成：新增 ' + r.created.length + ' 人、更新 ' + r.updated + ' 人' + (r.removed ? '、刪除 ' + r.removed + ' 人' : '') + '。');
+      $('cd-roster').value = '';
+      loadClasses(); loadStudents();
+      if (r.created.length && c.loginMode !== 'google') showCreds('新增學生的帳號密碼', r.created);
+    });
+    if (mode === 'replace') {
+      confirmBox('「取代」會刪除名單中沒有的座號，確定要匯入嗎？').then(ok => ok && go());
+    } else go();
+  }
+
+  function resetPasswords(ids, label) {
+    const c = state.currentClass;
+    confirmBox('確定要重設' + label + '的密碼嗎？舊密碼會立即失效。').then(ok => {
+      if (!ok) return;
+      call('t_resetPasswords', state.token, c.classId, ids).then(list => {
+        loadStudents();
+        showCreds('重設後的密碼', list);
+      });
+    });
+  }
+
+  function deleteStudent(id, label) {
+    const c = state.currentClass;
+    confirmBox('確定要刪除「' + label + '」嗎？').then(ok => {
+      if (!ok) return;
+      call('t_deleteStudent', state.token, c.classId, id).then(() => { toast('已刪除。'); loadClasses(); loadStudents(); });
+    });
+  }
+
+  function deleteClass() {
+    const c = state.currentClass;
+    confirmBox('確定要刪除「' + c.schoolName + ' ' + c.className + ' 班」和全部學生名單嗎？這個動作無法復原。').then(ok => {
+      if (!ok) return;
+      call('t_deleteClass', state.token, c.classId).then(() => { toast('班級已刪除。'); closeClass(); loadClasses(); });
+    });
+  }
+
+  // ---------- 帳號密碼結果 ----------
+  let credRows = [];
+  function showCreds(title, rows) {
+    credRows = rows;
+    $('cred-title').textContent = title;
+    $('cred-body').innerHTML = rows.map(r => '<tr><td>' + esc(r.seat) + '</td><td>' + esc(r.name) + '</td><td><b>' + esc(r.password) + '</b></td></tr>').join('');
+    $('cred-modal').classList.remove('hidden');
+  }
+
+  function printCreds() {
+    const c = state.currentClass || {};
+    $('print-area').innerHTML = credRows.map(r =>
+      '<div class="pcard">' + esc(c.schoolName || '') + '　' + esc(c.className || '') + ' 班　' + esc(r.seat) + ' 號　' + esc(r.name) +
+      '<br>登入方式：選學校 → 班級 → 座號<br>初始密碼：<b>' + esc(r.password) + '</b><br><small>第一次登入後請改成自己的密碼</small></div>').join('');
+    window.print();
+  }
+
+  function copyCreds() {
+    const text = '座號\t姓名\t密碼\n' + credRows.map(r => r.seat + '\t' + r.name + '\t' + r.password).join('\n');
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    toast(ok ? '已複製，可直接貼到 Excel 或試算表。' : '複製失敗，請手動選取表格複製。', !ok);
+  }
+
+  // ---------- 管理員：AI 設定 ----------
+  function renderAiSettings(s) {
+    $('ai-keystate').innerHTML = s.hasKey ? '✅ 已設定金鑰（' + esc(s.keyHint) + '）' : '⚠️ 尚未設定金鑰，AI 批改不會運作（會改由老師批改）。';
+    $('ai-key').value = '';
+    $('ai-model').value = s.model;
+    $('ai-limit').value = s.dailyLimit;
+    $('ai-th').value = s.threshold;
+    const u = s.usage;
+    $('ai-usage').innerHTML =
+      '<div class="stat"><div class="k">今日（' + esc(u.day) + '）</div><div class="v">' + u.dayCalls + ' / ' + s.dailyLimit + ' 次</div></div>' +
+      '<div class="stat"><div class="k">本月（' + esc(u.month) + '）</div><div class="v">' + u.monthCalls + ' 次</div></div>' +
+      '<div class="stat"><div class="k">本月輸入 tokens</div><div class="v">' + Number(u.monthIn).toLocaleString() + '</div></div>' +
+      '<div class="stat"><div class="k">本月輸出 tokens</div><div class="v">' + Number(u.monthOut).toLocaleString() + '</div></div>';
+  }
+  function loadAiSettings() { return call('a_getAiSettings', state.token).then(renderAiSettings); }
+  function saveAiSettings(clearKey) {
+    const data = { apiKey: $('ai-key').value.trim(), clearKey: !!clearKey, model: $('ai-model').value.trim(), dailyLimit: $('ai-limit').value, threshold: $('ai-th').value };
+    return call('a_saveAiSettings', state.token, data).then(s => { renderAiSettings(s); toast(clearKey ? '已清除金鑰。' : '已儲存 AI 設定。'); });
+  }
+  function bindAiEvents() {
+    $('ai-save').addEventListener('click', () => saveAiSettings(false));
+    $('ai-clear').addEventListener('click', () => confirmBox('清除後 AI 批改會停止，全部改由老師批改，確定？').then(ok => ok && saveAiSettings(true)));
+    $('ai-test').addEventListener('click', () => {
+      busyMsg('測試連線中…');
+      call('a_testAi', state.token).then(r => { toast('連線成功（' + r.model + '）：' + r.reply); loadAiSettings(); });
+    });
+  }
+
+  // ---------- 管理員：教師帳號 ----------
+  function loadTeachers() {
+    return call('a_listTeachers', state.token).then(list => {
+      $('tch-body').innerHTML = list.map(t =>
+        '<tr><td><b>' + esc(t.account) + '</b></td><td>' + esc(t.name) + '</td><td>' + (esc(t.email) || '<span class="muted">—</span>') + '</td><td>' +
+        (t.role === 'admin' ? '<span class="tag blue">管理員</span>' : '教師') + '</td><td>' +
+        (t.active ? '<span class="tag green">啟用</span>' : '<span class="tag gray">停用</span>') + '</td><td>' +
+        '<button class="btn small" data-treset="' + esc(t.teacherId) + '" data-label="' + esc(t.account) + '">重設密碼</button>' +
+        '<button class="btn small" data-tactive="' + esc(t.teacherId) + '" data-to="' + (t.active ? '0' : '1') + '">' + (t.active ? '停用' : '啟用') + '</button></td></tr>'
+      ).join('');
+    });
+  }
+
+  function createTeacher() {
+    const data = { account: $('nt-acc').value.trim(), name: $('nt-name').value.trim(), email: $('nt-email').value.trim(), role: $('nt-role').value };
+    call('a_createTeacher', state.token, data).then(r => {
+      ['nt-acc', 'nt-name', 'nt-email'].forEach(id => { $(id).value = ''; });
+      loadTeachers();
+      credRows = [];
+      showCredsTeacher('新教師帳號', r.account, r.password);
+    });
+  }
+
+  function showCredsTeacher(title, account, pw) {
+    credRows = [{ seat: '帳號', name: account, password: pw }];
+    $('cred-title').textContent = title;
+    $('cred-body').innerHTML = '<tr><td>帳號</td><td><b>' + esc(account) + '</b></td><td><b>' + esc(pw) + '</b></td></tr>';
+    $('cred-modal').classList.remove('hidden');
+  }
+
+  // =====================================================================
+  //  第 2 階段：實驗（教師編輯器、學生作答、分析）
+  // =====================================================================
+  const LETTERS = 'ABCDEF';
+  const statusTag = s => s === 'open' ? '<span class="tag green">開放中</span>'
+    : s === 'closed' ? '<span class="tag red">已關閉</span>' : '<span class="tag gray">草稿</span>';
+
+  /** 折線圖（SVG）。cfg = { title, xLabel, yLabel, x:[], series:[{name, values, color}] } */
+  function renderChart(cfg) {
+    if (!cfg || !cfg.x || !cfg.x.length) return '';
+    const W = 540, H = 340, L = 56, R = 20, T = cfg.title ? 40 : 20, B = 52;
+    const xs = cfg.x.map(Number), xmin = Math.min.apply(null, xs), xmax = Math.max.apply(null, xs);
+    const all = [].concat.apply([], (cfg.series || []).map(s => s.values.map(Number))).filter(v => !isNaN(v));
+    const ymax = niceMax(Math.max.apply(null, all.concat([0])));
+    const ymin = Math.min(0, Math.min.apply(null, all.concat([0])));
+    const px = x => L + (xmax === xmin ? 0 : (x - xmin) / (xmax - xmin)) * (W - L - R);
+    const py = y => H - B - (y - ymin) / (ymax - ymin || 1) * (H - T - B);
+    let g = '';
+    for (let i = 0; i <= 5; i++) {
+      const v = ymin + (ymax - ymin) * i / 5, y = py(v);
+      g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y + '" y2="' + y + '" stroke="#e2e8f0"/>' +
+           '<text x="' + (L - 8) + '" y="' + (y + 4) + '" text-anchor="end" font-size="12" fill="#64748b">' + round2(v) + '</text>';
+    }
+    const xt = xs.length <= 13 ? xs : Array.from({ length: 7 }, (_, i) => xmin + (xmax - xmin) * i / 6);
+    xt.forEach(v => {
+      const x = px(v);
+      g += '<line x1="' + x + '" x2="' + x + '" y1="' + T + '" y2="' + (H - B) + '" stroke="#f1f5f9"/>' +
+           '<text x="' + x + '" y="' + (H - B + 18) + '" text-anchor="middle" font-size="12" fill="#64748b">' + round2(v) + '</text>';
+    });
+    g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (H - B) + '" y2="' + (H - B) + '" stroke="#334155"/>' +
+         '<line x1="' + L + '" x2="' + L + '" y1="' + T + '" y2="' + (H - B) + '" stroke="#334155"/>';
+    (cfg.series || []).forEach((s, k) => {
+      const color = s.color || ['#2563eb', '#dc2626', '#059669', '#d97706'][k % 4];
+      const pts = xs.map((x, i) => [px(x), py(Number(s.values[i]))]).filter(p => !isNaN(p[1]));
+      g += '<polyline fill="none" stroke="' + esc(color) + '" stroke-width="2.5" points="' + pts.map(p => p.join(',')).join(' ') + '"/>';
+      pts.forEach(p => { g += '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="3.5" fill="' + esc(color) + '"/>'; });
+      const last = pts[pts.length - 1];
+      if (last) g += '<text x="' + Math.min(last[0], W - R - 4) + '" y="' + (last[1] - 9) + '" text-anchor="end" font-size="13" font-weight="700" fill="' + esc(color) + '">' + esc(s.name) + '</text>';
+    });
+    if (cfg.title) g += '<text x="' + (W / 2) + '" y="22" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">' + esc(cfg.title) + '</text>';
+    g += '<text x="' + ((L + W - R) / 2) + '" y="' + (H - 10) + '" text-anchor="middle" font-size="13" fill="#334155">' + esc(cfg.xLabel || '') + '</text>';
+    g += '<text transform="translate(16,' + ((T + H - B) / 2) + ') rotate(-90)" text-anchor="middle" font-size="13" fill="#334155">' + esc(cfg.yLabel || '') + '</text>';
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" xmlns="http://www.w3.org/2000/svg">' + g + '</svg>';
+  }
+  function niceMax(v) {
+    if (!(v > 0)) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
+    return 10 * p;
+  }
+  const round2 = v => Math.round(v * 100) / 100;
+
+  // ---------------- 教師：實驗清單 ----------------
+  function loadTemplates() {
+    call('t_listTemplates', state.token).then(list => {
+      $('ex-tpl').innerHTML = '<option value="">從範本建立…</option>' +
+        list.map(t => '<option value="' + esc(t.id) + '">' + esc(t.tag + '　' + t.title) + '</option>').join('');
+    }).catch(() => {});
+  }
+
+  function loadExps() {
+    return call('t_listExperiments', state.token).then(list => {
+      state.exps = list;
+      $('ex-empty').classList.toggle('hidden', list.length > 0);
+      $('ex-body-t').innerHTML = list.map(e =>
+        '<tr><td><b>' + esc(e.title) + '</b><br><span class="muted">' + esc(e.tag) + '</span></td><td>' + statusTag(e.status) +
+        '</td><td>' + (e.classes.length ? esc(e.classes.join('、')) : '<span class="muted">未指派</span>') +
+        '</td><td>' + e.submitted + '／' + (e.started - e.submitted) + '</td><td>' +
+        (e.pending ? '<button class="btn small" data-egrade="' + esc(e.expId) + '">📷 ' + e.pending + ' 待批改</button>' : '<span class="muted">—</span>') + '</td><td>' +
+        '<button class="btn small" data-eedit="' + esc(e.expId) + '">編輯</button>' +
+        (e.status === 'open'
+          ? '<button class="btn small" data-estatus="' + esc(e.expId) + '" data-to="closed">關閉</button>'
+          : '<button class="btn small" data-estatus="' + esc(e.expId) + '" data-to="open">開放</button>') +
+        '<button class="btn small" data-ecopy="' + esc(e.expId) + '">複製</button>' +
+        '<button class="btn small danger" data-edel="' + esc(e.expId) + '" data-label="' + esc(e.title) + '">刪除</button></td></tr>'
+      ).join('');
+    });
+  }
+
+  // ---------------- 教師：編輯器 ----------------
+  const blankQuestion = () => ({ stem: '', options: ['', '', '', ''], answer: -1, explanation: '', points: 1 });
+  const blankRubric = () => ({ name: '', check: '', points: 1 });
+  const blankPhoto = () => ({ type: 'photo', title: '拍照上傳紀錄', content: { prompt: '請把整張紀錄頁直拍，字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'manual', strictness: 'normal', referenceData: '', rubric: [blankRubric()] } });
+  const MODE_TEXT = { manual: '人工批改', ai: 'AI 立即批改（沒把握才給老師）', ai_review: 'AI 初評＋老師覆核' };
+  const STRICT_TEXT = { strict: '嚴格', normal: '一般', lenient: '寬鬆' };
+  const STEP_NAME = { info: '📄 說明頁', quiz: '📝 題目頁', photo: '📷 照片上傳' };
+  const blankChart = () => ({ title: '', xLabel: '', yLabel: '', x: [], series: [{ name: '', values: [], color: '#2563eb' }] });
+
+  function newExperiment() {
+    openEditor({
+      title: '', tag: '', description: '', status: 'draft', unlockMode: 'sequential', openFrom: '', openTo: '', classIds: [],
+      steps: [{ type: 'info', title: '實驗注意事項', content: { text: '' } }, { type: 'quiz', title: '題目（第 1 頁）', content: { intro: '', chart: null }, questions: [blankQuestion()] }]
+    });
+  }
+
+  function openEditor(exp) {
+    state.editExp = exp;
+    state.trials = {};
+    $('ed-head').textContent = exp.expId ? '✏️ 編輯實驗' : '➕ 新增實驗';
+    $('ed-warn').classList.toggle('hidden', !exp.hasAttempts);
+    $('ed-title').value = exp.title || '';
+    $('ed-tag').value = exp.tag || '';
+    $('ed-desc').value = exp.description || '';
+    $('ed-status').value = exp.status || 'draft';
+    $('ed-from').value = (exp.openFrom || '').replace(' ', 'T').slice(0, 16);
+    $('ed-to').value = (exp.openTo || '').replace(' ', 'T').slice(0, 16);
+    $('ed-unlock').value = exp.unlockMode || 'sequential';
+    $('ed-classes').innerHTML = state.classes.length ? state.classes.map(c =>
+      '<label><input type="checkbox" value="' + esc(c.classId) + '"' + (exp.classIds.indexOf(c.classId) >= 0 ? ' checked' : '') + '> ' +
+      esc(c.schoolName + ' ' + c.className) + '</label>').join('') : '<span class="muted">還沒有班級，請先到「班級管理」新增。</span>';
+    renderSteps();
+    $('exp-listwrap').classList.add('hidden');
+    $('exp-editor').classList.remove('hidden');
+    window.scrollTo(0, 0);
+  }
+
+  function closeEditor() {
+    state.editExp = null;
+    $('exp-editor').classList.add('hidden');
+    $('exp-listwrap').classList.remove('hidden');
+  }
+
+  function renderSteps() {
+    const steps = state.editExp.steps;
+    $('ed-steps').innerHTML = steps.map((st, i) => {
+      const head = '<div class="step-top"><h3>步驟 ' + (i + 1) + '｜' + STEP_NAME[st.type] + '</h3>' +
+        '<button class="btn small" data-act="up"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+        '<button class="btn small" data-act="down"' + (i === steps.length - 1 ? ' disabled' : '') + '>↓</button>' +
+        '<button class="btn small danger" data-act="del">刪除</button></div>' +
+        '<label>標題</label><input class="st-title" value="' + esc(st.title) + '">';
+      let body;
+      if (st.type === 'info') {
+        body = '<label>內容（學生需勾選「我已閱讀」）</label><textarea class="st-text" rows="9">' + esc((st.content || {}).text) + '</textarea>';
+      } else if (st.type === 'photo') {
+        body = photoEditorHtml(st.content || {}, (state.trials || {})[i]);
+      } else {
+        const c = st.content || {}, ch = c.chart;
+        body = '<label>頁首說明（選填）</label><textarea class="st-intro" rows="2">' + esc(c.intro) + '</textarea>' +
+          '<label class="inline-check"><input type="checkbox" class="st-haschart"' + (ch ? ' checked' : '') + '> 附參考圖（折線圖）</label>' +
+          (ch ? chartEditorHtml(ch) : '') +
+          (st.questions || []).map((q, j) => questionHtml(q, i, j)).join('') +
+          '<button class="btn" data-act="addq">＋ 新增題目</button>';
+      }
+      return '<div class="card step-card ' + st.type + '" data-i="' + i + '">' + head + body + '</div>';
+    }).join('');
+  }
+
+  function photoEditorHtml(c, trial) {
+    const sel = (cls, from, to, v, unit) => '<select class="' + cls + '">' +
+      Array.from({ length: to - from + 1 }, (_, k) => from + k).map(n => '<option value="' + n + '"' + (Number(v) === n ? ' selected' : '') + '>' + n + ' ' + unit + '</option>').join('') + '</select>';
+    const rub = c.rubric || [];
+    return '<label>拍照提示（顯示給學生）</label><textarea class="ph-prompt" rows="2">' + esc(c.prompt) + '</textarea>' +
+      '<div class="row3"><div><label>照片張數</label>' + sel('ph-count', 1, 3, c.photoCount || 1, '張') + '</div>' +
+      '<div><label>批改後可重新上傳</label>' + sel('ph-retry', 0, 3, c.maxRetries === undefined ? 1 : c.maxRetries, '次') + '</div>' +
+      '<div><label>批改方式</label><select class="ph-mode">' + Object.keys(MODE_TEXT).map(k => '<option value="' + k + '"' + ((c.gradingMode || 'manual') === k ? ' selected' : '') + '>' + MODE_TEXT[k] + '</option>').join('') + '</select></div></div>' +
+      ((c.gradingMode || 'manual') === 'manual' ? '' :
+        '<div class="row2"><div><label>寬鬆度（給 AI 的標準）</label><select class="ph-strict">' + Object.keys(STRICT_TEXT).map(k => '<option value="' + k + '"' + ((c.strictness || 'normal') === k ? ' selected' : '') + '>' + STRICT_TEXT[k] + '</option>').join('') + '</select></div>' +
+        '<div><label>標準答案數據（選填，給 AI 比對，學生看不到）</label><textarea class="ph-ref" rows="2" placeholder="例：水 0,5,10,15,20℃；甘油 0,9,18,27,35℃">' + esc(c.referenceData) + '</textarea></div></div>') +
+      '<label>評分規準（每項結果：正確／需修正／無法判讀；選「正確」才得分）</label>' +
+      '<div class="rub-head"><span>項目名稱</span><span>檢查內容（給老師／AI 看）</span><span>配分</span><span></span></div>' +
+      rub.map((r, k) => '<div class="rub-row" data-r="' + k + '"><input class="rb-name" value="' + esc(r.name) + '" placeholder="紀錄 1 表格">' +
+        '<input class="rb-check" value="' + esc(r.check) + '" placeholder="表格完整、ΔT＝T−T₀ 計算正確">' +
+        '<input class="rb-pts" type="number" min="0" step="0.5" value="' + esc(r.points) + '">' +
+        '<button class="btn small danger" data-act="delrub" data-r="' + k + '"' + (rub.length <= 1 ? ' disabled' : '') + '>✕</button></div>').join('') +
+      '<div class="toolbar"><button class="btn small" data-act="addrub">＋ 評分項目</button><button class="btn small" data-act="defrub">📋 載入系統預設規準</button></div>' +
+      '<p class="hint">滿分 ' + rub.reduce((t, r) => t + (Number(r.points) || 0), 0) + ' 分</p>' +
+      ((c.gradingMode || 'manual') === 'manual' ? '' :
+        '<div class="trial-box"><b>🧪 試批</b> <span class="hint">用一張範例照片看 AI 會怎麼判（用目前畫面上的設定，不必先存檔；會用掉 1 次 AI 額度）</span><br>' +
+        '<label class="btn small trial-pick">📷 選範例照片並試批<input type="file" accept="image/*" class="ph-trial"></label>' +
+        (trial ? trialHtml(trial) : '') + '</div>');
+  }
+
+  function aiBoxHtml(ai) {
+    if (!ai) return '';
+    if (!ai.ok) return '<div class="ai-box fail">🤖 AI 批改沒有成功：' + esc(ai.error) + '</div>';
+    return '<div class="ai-box"><div class="ai-head"><b>🤖 AI 建議 ' + ai.score + ' / ' + ai.max + '</b>' +
+      '<span class="tag ' + (ai.confidence >= 0.6 ? 'green' : 'yellow') + '">信心 ' + Number(ai.confidence).toFixed(2) + '</span>' +
+      (ai.review ? '<span class="tag yellow">需老師確認</span>' : '<span class="tag green">可直接發佈</span>') + '</div>' +
+      (ai.reasons && ai.reasons.length ? '<div class="hint">原因：' + ai.reasons.map(esc).join('；') + '</div>' : '') +
+      (ai.summary ? '<div class="hint">AI 讀到：' + esc(ai.summary) + '</div>' : '') + '</div>';
+  }
+
+  function trialHtml(t) {
+    if (t.error) return '<div class="ai-box fail">試批失敗：' + esc(t.error) + '</div>';
+    return '<div class="gr-imgs" style="margin-top:8px"><img src="' + t.preview + '" style="max-width:220px;border-radius:8px"></div>' +
+      aiBoxHtml(t.ai) + gradeHtml({ items: t.ai.items, score: t.ai.score, max: t.ai.max, comment: t.ai.overall, gradedBy: 'AI' });
+  }
+
+  function chartEditorHtml(ch) {
+    return '<div class="chart-box">' +
+      '<div class="row2"><div><label>圖標題</label><input class="ch-title" value="' + esc(ch.title) + '"></div>' +
+      '<div><label>X 軸數值（用逗號分隔）</label><input class="ch-x" value="' + esc((ch.x || []).join(', ')) + '" placeholder="0, 0.5, 1, 1.5, 2"></div></div>' +
+      '<div class="row2"><div><label>X 軸名稱</label><input class="ch-xl" value="' + esc(ch.xLabel) + '" placeholder="加熱時間（分鐘）"></div>' +
+      '<div><label>Y 軸名稱</label><input class="ch-yl" value="' + esc(ch.yLabel) + '" placeholder="上升溫度（℃）"></div></div>' +
+      '<label>資料線（名稱／數值用逗號分隔，個數要和 X 軸一樣／顏色）</label>' +
+      (ch.series || []).map((s, k) =>
+        '<div class="series-row" data-s="' + k + '"><input class="se-name" value="' + esc(s.name) + '" placeholder="名稱">' +
+        '<input class="se-values" value="' + esc((s.values || []).join(', ')) + '" placeholder="0, 5, 10, 15, 20">' +
+        '<input class="se-color" type="color" value="' + esc(s.color || '#2563eb') + '">' +
+        '<button class="btn small danger" data-act="delse" data-s="' + k + '">✕</button></div>').join('') +
+      '<div class="toolbar"><button class="btn small" data-act="addse">＋ 資料線</button><button class="btn small" data-act="preview">🔄 更新預覽</button></div>' +
+      '<div class="chart-wrap">' + (renderChart(ch) || '<span class="muted">填好數值後按「更新預覽」</span>') + '</div></div>';
+  }
+
+  function questionHtml(q, i, j) {
+    return '<div class="qbox" data-q="' + j + '"><div class="q-head">第 ' + (j + 1) + ' 題' +
+      '<button class="btn small danger" data-act="delq" data-q="' + j + '">刪除此題</button></div>' +
+      '<label>題目</label><textarea class="q-stem" rows="2">' + esc(q.stem) + '</textarea>' +
+      '<label>選項（點左邊圓圈設為正確答案）</label>' +
+      q.options.map((o, k) =>
+        '<div class="opt-row"><input type="radio" class="q-ans" name="ans_' + i + '_' + j + '" value="' + k + '"' + (Number(q.answer) === k ? ' checked' : '') + '>' +
+        '<span class="letter">' + LETTERS[k] + '.</span><input class="q-opt" value="' + esc(o) + '">' +
+        (q.options.length > 2 ? '<button class="btn small" data-act="delopt" data-q="' + j + '" data-o="' + k + '">✕</button>' : '') + '</div>').join('') +
+      (q.options.length < 6 ? '<button class="btn small" data-act="addopt" data-q="' + j + '">＋ 選項</button>' : '') +
+      '<div class="row2"><div><label>解析（送出後顯示）</label><input class="q-exp" value="' + esc(q.explanation) + '"></div>' +
+      '<div><label>配分</label><input class="q-pts" type="number" min="0" step="0.5" value="' + esc(q.points) + '"></div></div></div>';
+  }
+
+  const parseNums = s => String(s || '').split(/[,，、\s]+/).filter(x => x !== '').map(Number);
+
+  /** 把畫面上的輸入讀回 state.editExp（保留 stepId / qId）。 */
+  function collectEditor() {
+    const e = state.editExp;
+    e.title = $('ed-title').value.trim();
+    e.tag = $('ed-tag').value.trim();
+    e.description = $('ed-desc').value;
+    e.status = $('ed-status').value;
+    e.openFrom = $('ed-from').value;
+    e.openTo = $('ed-to').value;
+    e.unlockMode = $('ed-unlock').value;
+    e.classIds = Array.prototype.map.call(document.querySelectorAll('#ed-classes input:checked'), x => x.value);
+    document.querySelectorAll('#ed-steps .step-card').forEach(el => {
+      const st = e.steps[Number(el.dataset.i)];
+      st.title = el.querySelector('.st-title').value;
+      if (st.type === 'info') { st.content = { text: el.querySelector('.st-text').value }; return; }
+      if (st.type === 'photo') {
+        st.content = {
+          prompt: el.querySelector('.ph-prompt').value,
+          photoCount: Number(el.querySelector('.ph-count').value),
+          maxRetries: Number(el.querySelector('.ph-retry').value),
+          gradingMode: el.querySelector('.ph-mode').value,
+          strictness: el.querySelector('.ph-strict') ? el.querySelector('.ph-strict').value : (st.content.strictness || 'normal'),
+          referenceData: el.querySelector('.ph-ref') ? el.querySelector('.ph-ref').value : (st.content.referenceData || ''),
+          rubric: Array.prototype.map.call(el.querySelectorAll('.rub-row'), r => ({
+            name: r.querySelector('.rb-name').value.trim(),
+            check: r.querySelector('.rb-check').value.trim(),
+            points: Number(r.querySelector('.rb-pts').value) || 0
+          }))
+        };
+        return;
+      }
+      let chart = null;
+      if (el.querySelector('.st-haschart').checked) {
+        const box = el.querySelector('.chart-box');
+        chart = !box ? blankChart() : {
+          title: box.querySelector('.ch-title').value.trim(),
+          xLabel: box.querySelector('.ch-xl').value.trim(),
+          yLabel: box.querySelector('.ch-yl').value.trim(),
+          x: parseNums(box.querySelector('.ch-x').value),
+          series: Array.prototype.map.call(box.querySelectorAll('.series-row'), r => ({
+            name: r.querySelector('.se-name').value.trim(),
+            values: parseNums(r.querySelector('.se-values').value),
+            color: r.querySelector('.se-color').value
+          }))
+        };
+      }
+      st.content = { intro: el.querySelector('.st-intro').value, chart: chart };
+      el.querySelectorAll('.qbox').forEach(qe => {
+        const q = st.questions[Number(qe.dataset.q)];
+        q.stem = qe.querySelector('.q-stem').value;
+        q.options = Array.prototype.map.call(qe.querySelectorAll('.q-opt'), x => x.value);
+        const a = qe.querySelector('.q-ans:checked');
+        q.answer = a ? Number(a.value) : -1;
+        q.explanation = qe.querySelector('.q-exp').value;
+        q.points = Number(qe.querySelector('.q-pts').value) || 0;
+      });
+    });
+    return e;
+  }
+
+  function onEditorAction(ev) {
+    const b = ev.target.closest('[data-act]');
+    if (!b) return;
+    const card = b.closest('.step-card');
+    collectEditor();
+    const steps = state.editExp.steps, i = Number(card.dataset.i), st = steps[i];
+    const act = b.dataset.act, qi = Number(b.dataset.q);
+    if (act === 'up' && i > 0) steps.splice(i - 1, 0, steps.splice(i, 1)[0]);
+    else if (act === 'down' && i < steps.length - 1) steps.splice(i + 1, 0, steps.splice(i, 1)[0]);
+    else if (act === 'del') {
+      return confirmBox('確定刪除「' + (st.title || '步驟 ' + (i + 1)) + '」？').then(ok => { if (ok) { steps.splice(i, 1); renderSteps(); } });
+    }
+    else if (act === 'addq') st.questions.push(blankQuestion());
+    else if (act === 'delq') {
+      if (st.questions.length <= 1) return toast('題目頁至少要有一題。', true);
+      st.questions.splice(qi, 1);
+    }
+    else if (act === 'addopt') st.questions[qi].options.push('');
+    else if (act === 'delopt') {
+      const q = st.questions[qi], o = Number(b.dataset.o);
+      q.options.splice(o, 1);
+      if (q.answer === o) q.answer = -1; else if (q.answer > o) q.answer--;
+    }
+    else if (act === 'addrub') st.content.rubric.push(blankRubric());
+    else if (act === 'delrub') st.content.rubric.splice(Number(b.dataset.r), 1);
+    else if (act === 'defrub') {
+      const has = st.content.rubric.some(r => r.name);
+      return (has ? confirmBox('要用系統預設規準取代目前的評分項目嗎？') : Promise.resolve(true)).then(ok => {
+        if (!ok) return;
+        return call('t_defaultRubric', state.token).then(r => { st.content.rubric = r; renderSteps(); });
+      });
+    }
+    else if (act === 'addse') st.content.chart.series.push({ name: '', values: [], color: '#dc2626' });
+    else if (act === 'delse') st.content.chart.series.splice(Number(b.dataset.s), 1);
+    renderSteps();
+  }
+
+  function addStep(type) {
+    collectEditor();
+    const n = state.editExp.steps.filter(s => s.type === type).length + 1;
+    state.editExp.steps.push(type === 'info'
+      ? { type: 'info', title: '說明', content: { text: '' } }
+      : type === 'photo' ? blankPhoto()
+      : { type: 'quiz', title: '題目（第 ' + n + ' 頁）', content: { intro: '', chart: null }, questions: [blankQuestion()] });
+    renderSteps();
+    const cards = document.querySelectorAll('#ed-steps .step-card');
+    cards[cards.length - 1].scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function saveExperiment() {
+    const e = collectEditor();
+    for (const st of e.steps) {
+      const ch = st.content && st.content.chart;
+      if (ch && (ch.x.some(isNaN) || ch.series.some(s => s.values.some(isNaN)))) return toast('「' + st.title + '」的參考圖有不是數字的值。', true);
+    }
+    call('t_saveExperiment', state.token, e).then(() => {
+      toast('實驗已儲存。');
+      closeEditor();
+      loadExps();
+    });
+  }
+
+  function onExpListClick(ev) {
+    const t = ev.target.closest('button');
+    if (!t) return;
+    if (t.dataset.egrade) { $('gr-exp').value = t.dataset.egrade; return setTeacherTab('grade'); }
+    if (t.dataset.eedit) call('t_getExperiment', state.token, t.dataset.eedit).then(openEditor);
+    else if (t.dataset.estatus) call('t_setExperimentStatus', state.token, t.dataset.estatus, t.dataset.to).then(() => { toast(t.dataset.to === 'open' ? '已開放。' : '已關閉。'); loadExps(); });
+    else if (t.dataset.ecopy) call('t_copyExperiment', state.token, t.dataset.ecopy).then(() => { toast('已複製（草稿）。'); loadExps(); });
+    else if (t.dataset.edel) confirmBox('確定刪除「' + t.dataset.label + '」？').then(ok => {
+      if (ok) call('t_deleteExperiment', state.token, t.dataset.edel).then(() => { toast('已刪除。'); loadExps(); });
+    });
+  }
+
+  // ---------------- 學生：實驗清單 ----------------
+  function loadStudentExps() {
+    call('s_listExperiments', state.token).then(list => {
+      $('st-list').innerHTML = list.length ? list.map(e => {
+        const pct = e.total ? Math.round(e.done / e.total * 100) : 0;
+        const label = e.state === 'submitted' ? '查看學習分析' : (e.state === 'in_progress' ? '繼續作答 ➔' : '開始 ➔');
+        const status = e.state === 'submitted' ? '<span class="tag green">已送出</span>'
+          : (e.state === 'in_progress' ? '<span class="tag yellow">作答中 ' + e.done + '/' + e.total + '</span>' : '<span class="tag gray">未開始</span>');
+        return '<div class="card exp-card"><div class="info"><span class="badge">' + esc(e.tag || '實驗') + '</span> ' + status +
+          '<h2>' + esc(e.title) + '</h2><div class="hint">' + esc(e.description) + '</div>' +
+          '<div class="progress"><div style="width:' + (e.state === 'submitted' ? 100 : pct) + '%"></div></div></div>' +
+          '<button class="btn primary" data-sexp="' + esc(e.expId) + '">' + label + '</button></div>';
+      }).join('') : '<div class="card"><div class="empty">目前沒有開放中的實驗。<br>老師開放實驗後會顯示在這裡。</div></div>';
+    });
+  }
+
+  // ---------------- 學生：作答 ----------------
+  function openStudentExp(expId) {
+    call('s_getExperiment', state.token, expId).then(x => {
+      state.sx = x;
+      if (x.submitted) state.sxCur = 'result';
+      else {
+        const first = x.steps.findIndex(st => x.doneStepIds.indexOf(st.stepId) < 0);
+        state.sxCur = first < 0 ? x.steps.length - 1 : first;
+      }
+      const p = state.profile || {};
+      $('ex-tag').textContent = x.tag || '實驗';
+      $('ex-title').textContent = '🔬 ' + x.title;
+      $('ex-desc').textContent = x.description || '';
+      $('ex-profile').textContent = '👤 ' + [p.schoolName, p.className + ' 班', p.seat + ' 號', p.name].join('｜');
+      show('v-exp');
+      renderExp();
+    });
+  }
+
+  const isDone = st => state.sx.doneStepIds.indexOf(st.stepId) >= 0;
+  function isUnlocked(i) {
+    const x = state.sx;
+    if (x.submitted || x.unlockMode === 'free') return true;
+    for (let k = 0; k < i; k++) if (!isDone(x.steps[k])) return false;
+    return true;
+  }
+
+  function renderExp() {
+    const x = state.sx;
+    $('ex-steps').innerHTML = x.steps.map((st, i) => {
+      const cls = state.sxCur === i ? 'current' : (isDone(st) ? 'done' : '');
+      const mark = isDone(st) ? '✓ ' : '';
+      return '<button class="' + cls + '" data-step="' + i + '"' + (isUnlocked(i) ? '' : ' disabled') + '><span class="n">' + i + '</span>' + mark + esc(st.title) + '</button>';
+    }).join('') + (x.submitted ? '<button class="' + (state.sxCur === 'result' ? 'current' : 'done') + '" data-step="result"><span class="n">★</span>學習分析</button>' : '');
+    $('ex-body').classList.toggle('result-head', state.sxCur === 'result');
+    if (state.sxCur === 'result') return renderResult();
+    const st = x.steps[state.sxCur];
+    $('ex-body').innerHTML = st.type === 'info' ? infoHtml(st) : (st.type === 'photo' ? photoHtml(st) : quizHtml(st));
+    window.scrollTo(0, 0);
+  }
+
+  function infoHtml(st) {
+    const done = isDone(st);
+    return '<h2><span class="step-label">步驟 ' + state.sxCur + '</span>' + esc(st.title) + '</h2>' +
+      '<div class="notice">' + esc(st.content.text) + '</div>' +
+      '<label class="ack"><input type="checkbox" id="sx-ack"' + (done ? ' checked disabled' : '') + '> 我已閱讀全部資訊</label>' +
+      (state.sx.submitted ? '' : '<button class="btn primary block" data-sx="info">確認已閱讀，前往下一步 ➔</button>');
+  }
+
+  function quizHtml(st) {
+    const x = state.sx, ro = x.submitted;
+    const isLast = state.sxCur === x.steps.length - 1;
+    return '<h2><span class="step-label">步驟 ' + state.sxCur + '</span>' + esc(st.title) + '</h2>' +
+      (st.content.intro ? '<p class="hint">' + esc(st.content.intro) + '</p>' : '') +
+      (st.content.chart ? '<div class="chart-wrap">' + renderChart(st.content.chart) + '</div>' : '') +
+      st.questions.map((q, j) => {
+        const a = x.answers[q.qId];
+        return '<div class="question"><div class="stem">' + (j + 1) + '. ' + esc(q.stem) + '</div>' +
+          q.options.map((o, k) => '<label class="choice' + (a === k ? ' chosen' : '') + '"><input type="radio" name="q_' + esc(q.qId) + '" data-qid="' + esc(q.qId) + '" value="' + k + '"' +
+            (a === k ? ' checked' : '') + (ro ? ' disabled' : '') + '><span>' + LETTERS[k] + '. ' + esc(o) + '</span></label>').join('') + '</div>';
+      }).join('') +
+      (ro ? '' : '<div class="saved-hint" id="sx-saved"></div>' +
+        (isLast ? '<button class="btn green block" data-sx="submit">確認送出全部作答並查看分析 ✅</button>'
+                : '<button class="btn primary block" data-sx="next">完成本頁，前往下一步 ➔</button>'));
+  }
+
+  function answersFor(st) {
+    const out = {};
+    st.questions.forEach(q => { if (state.sx.answers[q.qId] !== undefined && state.sx.answers[q.qId] !== null) out[q.qId] = state.sx.answers[q.qId]; });
+    return out;
+  }
+
+  let saveTimer = null;
+  function onChoice(ev) {
+    const r = ev.target;
+    if (!r.dataset || !r.dataset.qid) return;
+    state.sx.answers[r.dataset.qid] = Number(r.value);
+    r.closest('.question').querySelectorAll('.choice').forEach(c => c.classList.toggle('chosen', c.contains(r)));
+    const st = state.sx.steps[state.sxCur], expId = state.sx.expId;
+    $('sx-saved').textContent = '儲存中…';
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      callQuiet('s_saveAnswers', state.token, expId, st.stepId, answersFor(st), false).then(() => {
+        const el = $('sx-saved');
+        if (el) el.textContent = '已自動儲存 ' + new Date().toTimeString().slice(0, 5);
+      }).catch(() => {});
+    }, 800);
+  }
+
+  function nextStep() {
+    const x = state.sx;
+    const next = x.steps.findIndex((st, i) => i > state.sxCur && !isDone(st));
+    state.sxCur = next >= 0 ? next : Math.min(state.sxCur + 1, x.steps.length - 1);
+    renderExp();
+  }
+
+  function onExpBodyClick(ev) {
+    const b = ev.target.closest('[data-sx]');
+    if (!b) return;
+    if (onPhotoClick(b)) return;
+    const x = state.sx, st = x.steps[state.sxCur];
+    if (b.dataset.sx === 'info') {
+      if (!$('sx-ack').checked) return toast('請先勾選「我已閱讀全部資訊」。', true);
+      if (isDone(st)) return nextStep();
+      call('s_completeInfo', state.token, x.expId, st.stepId).then(ids => { x.doneStepIds = ids; nextStep(); });
+      return;
+    }
+    clearTimeout(saveTimer);
+    const complete = () => call('s_saveAnswers', state.token, x.expId, st.stepId, answersFor(st), true).then(ids => { x.doneStepIds = ids; });
+    if (b.dataset.sx === 'next') complete().then(nextStep);
+    else if (b.dataset.sx === 'submit') {
+      const missing = st.questions.filter(q => !(q.qId in answersFor(st)));
+      if (missing.length) return toast('還有題目沒作答。', true);
+      confirmBox('送出後就不能再修改答案，確定要送出嗎？').then(ok => {
+        if (!ok) return;
+        complete().then(() => call('s_submit', state.token, x.expId)).then(res => {
+          x.submitted = true; x.result = res; state.sxCur = 'result';
+          renderExp();
+        });
+      });
+    }
+  }
+
+  function renderResult() {
+    const r = state.sx.result;
+    const ch = r.change === null ? null : r.change;
+    const chText = ch === null ? '' : (ch > 0 ? '+' + ch : String(ch)) + ' 題';
+    let html = '<h2>🎉 已送出！學習分析如下</h2><p><b>' + esc(r.comment) + '</b></p>' +
+      '<div class="stat-row">' + (r.photos || []).map(p => '<div class="stat"><div class="k">📷 ' + esc(p.title) + '</div><div class="v">' +
+        (p.status === 'published' ? p.score + ' / ' + p.max : '<span class="wait">待批改</span>') + '</div></div>').join('') + r.pages.map(p => '<div class="stat"><div class="k">' + esc(p.title) + '</div><div class="v">' + p.score + ' / ' + p.max + '</div></div>').join('') +
+      '<div class="stat"><div class="k">總分</div><div class="v">' + r.total + ' / ' + r.max + '</div></div>' +
+      (ch === null ? '' : '<div class="stat"><div class="k">前後測變化<br><small>' + esc(r.changeLabel) + '</small></div><div class="v" style="color:' + (ch < 0 ? '#b45309' : '#059669') + '">' + chText + '</div></div>') +
+      '</div>';
+    (r.photos || []).forEach(p => {
+      html += '<h3 class="sec-title">📷 ' + esc(p.title) + ' 批改結果</h3>' +
+        (p.status === 'published' ? gradeHtml(p) + (p.waitingNewer ? '<p class="hint">⏳ 新上傳的照片還在等老師批改。</p>' : '')
+          : '<p class="hint">⏳ 照片已上傳，等老師批改後這裡會顯示結果。</p>');
+    });
+    r.pages.forEach((p, n) => {
+      html += '<h3 class="sec-title">' + (n + 1) + '、' + esc(p.title) + ' 結果與解析</h3>' +
+        p.items.map(it => {
+          const chosen = (it.chosen === null || it.chosen === undefined) ? '未作答' : LETTERS[it.chosen];
+          return '<div class="item ' + (it.correct ? 'ok' : 'ng') + '"><b>第 ' + it.no + ' 題：' + (it.correct ? '✅ 答對' : '❌ 答錯') + '</b>（作答：' + chosen + '｜正解：' + LETTERS[it.answer] + '）' +
+            '<div class="ex">' + esc(it.stem) + '</div>' +
+            (it.explanation ? '<div class="ex">💡 ' + esc(it.explanation) + '</div>' : '') + '</div>';
+        }).join('');
+    });
+    $('ex-body').innerHTML = html;
+    window.scrollTo(0, 0);
+  }
+
+  // =====================================================================
+  //  第 3 階段：照片上傳（學生）與人工批改（教師）
+  // =====================================================================
+  const RES_TAG = { '正確': 'green', '需修正': 'yellow', '無法判讀': 'gray' };
+
+  /** 一次批改結果的顯示（學生、老師共用）。 */
+  function gradeHtml(r) {
+    if (!r) return '';
+    return '<div class="grade-box"><div class="grade-total">得分 <b>' + r.score + ' / ' + r.max + '</b></div>' +
+      (r.items || []).map(it => '<div class="grade-item"><span class="tag ' + (RES_TAG[it.result] || 'gray') + '">' + esc(it.result) + '</span> <b>' + esc(it.name) + '</b>' +
+        ' <span class="muted">' + it.score + ' / ' + it.points + ' 分</span>' + (it.comment ? '<div class="ex">💬 ' + esc(it.comment) + '</div>' : '') + '</div>').join('') +
+      (r.comment ? '<div class="grade-comment">' + (r.gradedBy === 'AI' ? '🤖 AI 評語：' : '👩‍🏫 老師的話：') + esc(r.comment) + '</div>' : '') +
+      (r.gradedBy === 'AI' ? '<div class="hint">這次由 AI 批改；有疑問可以問老師。</div>' : '') + '</div>';
+  }
+
+  /** 編輯器「試批」：壓縮範例照片 → 用畫面上的設定請 AI 批改。 */
+  function onTrialPick(ev) {
+    const inp = ev.target, file = inp.files && inp.files[0];
+    if (!file) return;
+    const i = Number(inp.closest('.step-card').dataset.i);
+    collectEditor();
+    const st = state.editExp.steps[i];
+    compressImage(file).then(img => {
+      busyMsg('AI 試批中，約 10～40 秒…');
+      return call('t_trialGrade', state.token, st.content, [{ data: img.data, mime: img.mime }])
+        .then(ai => ({ preview: img.preview, ai: ai }), err => ({ preview: img.preview, error: (err && err.message) || String(err) }));
+    }).then(t => { state.trials[i] = t; renderSteps(); }, e => toast(e.message, true));
+  }
+
+  /** 手機照片常常 4～8 MB，上傳前縮到長邊 1600px 的 JPEG。 */
+  function compressImage(file) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\//.test(file.type || 'image/')) return reject(new Error('請選擇圖片檔。'));
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const MAX = 1600, k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        const dataUrl = c.toDataURL('image/jpeg', 0.82);
+        resolve({ preview: dataUrl, mime: 'image/jpeg', data: dataUrl.split(',')[1], portrait: c.height >= c.width });
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('這張照片讀不出來，請改用相機直接拍照或換一張（JPG／PNG）。')); };
+      img.src = url;
+    });
+  }
+
+  function photoHtml(st) {
+    const x = state.sx, ph = st.photo || { rounds: [], canUpload: false }, c = st.content;
+    const picks = state.phPicks || [];
+    const isLast = state.sxCur === x.steps.length - 1;
+    let h = '<h2><span class="step-label">步驟 ' + state.sxCur + '</span>' + esc(st.title) + '</h2>' +
+      (c.prompt ? '<div class="notice">📸 ' + esc(c.prompt) + '</div>' : '') +
+      '<p class="hint">評分項目：' + c.rubric.map(r => esc(r.name) + '（' + r.points + ' 分）').join('、') +
+      '｜需上傳 ' + c.photoCount + ' 張｜批改後可重新上傳 ' + c.maxRetries + ' 次' +
+      (c.gradingMode === 'ai' ? '｜🤖 上傳後 AI 會立即批改' : (c.gradingMode === 'ai_review' ? '｜🤖 AI 初評後由老師確認' : '')) + '</p>';
+
+    ph.rounds.slice().reverse().forEach(r => {
+      h += '<div class="round-card"><div class="round-head"><b>第 ' + r.round + ' 次上傳</b><span class="muted">' + esc(r.uploadedAt) + '</span>' +
+        (r.status === 'published' ? '<span class="tag green">' + (r.result && r.result.gradedBy === 'AI' ? '🤖 AI 已批改' : '已批改') + '</span>' : '<span class="tag yellow">等待老師批改</span>') +
+        '<span class="spacer"></span><button class="btn small" data-sx="viewph" data-u="' + esc(r.uploadId) + '">🖼️ 看照片</button></div>' +
+        (r.status === 'published' ? gradeHtml(r.result) : '<p class="hint">已上傳成功，老師批改後會在這裡顯示結果。</p>') + '</div>';
+    });
+
+    if (ph.canUpload) {
+      h += '<div class="upload-box"><h3>' + (ph.rounds.length ? (ph.replace ? '🔄 換一張照片（取代第 ' + ph.rounds[ph.rounds.length - 1].round + ' 次）' : '🔁 修正後重新上傳（第 ' + (ph.rounds.length + 1) + ' 次）') : '⬆️ 上傳照片') + '</h3>' +
+        (ph.reason ? '<p class="hint">' + esc(ph.reason) + '</p>' : '') +
+        '<div class="pick-grid">' + Array.from({ length: c.photoCount }, (_, k) =>
+          '<label class="pick">' + (picks[k] ? '<img src="' + picks[k].preview + '">' + (picks[k].portrait ? '' : '<span class="pick-warn">⚠️ 看起來是橫拍</span>') : '<span>📷 第 ' + (k + 1) + ' 張<br><small>點這裡拍照或選照片</small></span>') +
+          '<input type="file" accept="image/*" capture="environment" class="ph-file" data-k="' + k + '"></label>').join('') + '</div>' +
+        '<button class="btn primary block" data-sx="phup"' + (picks.filter(Boolean).length === c.photoCount ? '' : ' disabled') + '>上傳 ' + c.photoCount + ' 張照片</button></div>';
+    } else if (ph.reason) {
+      h += '<p class="hint">' + esc(ph.reason) + '</p>';
+    }
+
+    if (!x.submitted && isDone(st)) {
+      h += isLast ? '<button class="btn green block" data-sx="phsubmit">確認送出全部作答並查看分析 ✅</button>'
+                  : '<button class="btn primary block" data-sx="phnext">前往下一步 ➔</button>';
+    }
+    return h;
+  }
+
+  function onPhotoPick(ev) {
+    const inp = ev.target, file = inp.files && inp.files[0];
+    if (!file) return;
+    const k = Number(inp.dataset.k);
+    showBusy(true);
+    compressImage(file).then(r => {
+      showBusy(false);
+      state.phPicks = state.phPicks || [];
+      state.phPicks[k] = r;
+      renderExp();
+    }).catch(e => { showBusy(false); toast(e.message, true); });
+  }
+
+  function onPhotoClick(b) {
+    const x = state.sx, st = x.steps[state.sxCur], act = b.dataset.sx;
+    if (act === 'viewph') {
+      call('s_getPhotos', state.token, b.dataset.u).then(openPhotoModal);
+      return true;
+    }
+    if (act === 'phup') {
+      const picks = (state.phPicks || []).filter(Boolean);
+      if (st.content.gradingMode && st.content.gradingMode !== 'manual') busyMsg('上傳完成後 AI 會馬上批改，約 10～40 秒，請不要關閉畫面…');
+      call('s_uploadPhotos', state.token, x.expId, st.stepId, picks.map(p => ({ data: p.data, mime: p.mime }))).then(res => {
+        state.phPicks = [];
+        st.photo = res.photo; x.doneStepIds = res.doneStepIds;
+        toast(res.ai && res.ai.published ? '上傳成功！AI 已批改完成，結果在下方。'
+          : (res.ai ? '上傳成功！這次要等老師確認後才會顯示結果。' : '上傳成功！等老師批改後會顯示結果。'));
+        if (x.submitted) {
+          call('s_getExperiment', state.token, x.expId).then(n => { const cur = state.sxCur; state.sx = n; state.sxCur = cur; renderExp(); });
+        } else renderExp();
+      });
+      return true;
+    }
+    if (act === 'phnext') { state.phPicks = []; nextStep(); return true; }
+    if (act === 'phsubmit') {
+      confirmBox('送出後就不能再修改答案（照片若老師批改後還有次數，仍可重新上傳），確定要送出嗎？').then(ok => {
+        if (!ok) return;
+        call('s_submit', state.token, x.expId).then(() => call('s_getExperiment', state.token, x.expId)).then(n => {
+          state.sx = n; state.sxCur = 'result'; renderExp();
+        });
+      });
+      return true;
+    }
+    return false;
+  }
+
+  function openPhotoModal(urls) {
+    $('ph-imgs').innerHTML = urls.map(u => '<img src="' + u + '" data-rot="0">').join('');
+    $('ph-modal').classList.remove('hidden');
+  }
+
+  // ---------------- 教師：批改 ----------------
+  const GS_TAG = { pending: '<span class="tag yellow">待批改</span>', draft: '<span class="tag blue">已批改・未發佈</span>', published: '<span class="tag green">已發佈</span>' };
+
+  function aiTag(u) {
+    if (u.gradeStatus === 'published' && u.gradedBy === 'AI') return ' <span class="tag blue">🤖 AI 發佈</span>';
+    if (!u.ai || u.gradeStatus === 'published') return '';
+    if (!u.ai.ok) return ' <span class="tag gray" title="' + esc(u.ai.error) + '">AI 失敗</span>';
+    return ' <span class="tag blue">🤖 建議 ' + u.ai.score + '/' + u.ai.max + '・信心 ' + Number(u.ai.confidence).toFixed(2) + '</span>';
+  }
+
+  function loadGradeList() {
+    const ensureExps = state.exps ? Promise.resolve(state.exps) : call('t_listExperiments', state.token).then(l => (state.exps = l));
+    return ensureExps.then(exps => {
+      const cur = $('gr-exp').value;
+      $('gr-exp').innerHTML = '<option value="">全部實驗</option>' + exps.map(e => '<option value="' + esc(e.expId) + '">' + esc(e.title) + '</option>').join('');
+      $('gr-exp').value = exps.some(e => e.expId === cur) ? cur : '';
+      return call('t_listUploads', state.token, { expId: $('gr-exp').value, status: $('gr-status').value });
+    }).then(r => {
+      state.grRows = r.rows;
+      $('gr-counts').innerHTML = '待批改 <b>' + (r.counts.pending || 0) + '</b>｜已批改未發佈 <b>' + (r.counts.draft || 0) + '</b>｜已發佈 <b>' + (r.counts.published || 0) + '</b>';
+      $('gr-empty').classList.toggle('hidden', r.rows.length > 0);
+      $('gr-body').innerHTML = r.rows.map(u =>
+        '<tr><td>' + (u.gradeStatus === 'draft' ? '<input type="checkbox" class="gr-chk" value="' + esc(u.uploadId) + '">' : '') + '</td>' +
+        '<td>' + esc(u.className) + ' 班 ' + esc(u.seat) + ' 號 <b>' + esc(u.name) + '</b></td>' +
+        '<td>' + esc(u.expTitle) + '<br><span class="muted">' + esc(u.stepTitle) + '</span></td>' +
+        '<td>第 ' + u.round + ' 次</td><td>' + esc(u.uploadedAt.slice(5, 16)) + '</td><td>' + (GS_TAG[u.gradeStatus] || '') + aiTag(u) + '</td>' +
+        '<td>' + (u.score === '' ? '—' : u.score + ' / ' + u.max) + '</td>' +
+        '<td><button class="btn small primary" data-gopen="' + esc(u.uploadId) + '">' + (u.gradeStatus === 'pending' ? '批改' : '查看／修改') + '</button></td></tr>').join('');
+    });
+  }
+
+  function openGrader(uploadId) {
+    call('t_getUpload', state.token, uploadId).then(d => {
+      state.gr = d;
+      const src = d.result || (d.ai && d.ai.ok ? d.ai : null);
+      state.grSel = d.rubric.map((_, k) => src && src.items[k] ? src.items[k].result : '');
+      state.grFromAi = !d.result && !!src;
+      state.grFocus = Math.max(0, state.grSel.findIndex(v => !v));
+      renderGrader();
+      $('gr-listwrap').classList.add('hidden');
+      $('gr-panel').classList.remove('hidden');
+      window.scrollTo(0, 0);
+    });
+  }
+
+  function closeGrader() {
+    state.gr = null;
+    $('gr-panel').classList.add('hidden');
+    $('gr-listwrap').classList.remove('hidden');
+  }
+
+  function renderGrader() {
+    const d = state.gr, prev = d.result || (d.ai && d.ai.ok ? { items: d.ai.items, comment: d.ai.overall } : {});
+    const idx = (state.grRows || []).findIndex(r => r.uploadId === d.uploadId);
+    $('gr-panel').innerHTML =
+      '<div class="detail-head"><h2>📷 ' + esc(d.student.className) + ' 班 ' + esc(d.student.seat) + ' 號 ' + esc(d.student.name) + '｜第 ' + d.round + ' 次 ' + (GS_TAG[d.gradeStatus] || '') + '</h2>' +
+      '<button class="btn link" data-g="back">← 回清單</button></div>' +
+      '<p class="hint">' + esc(d.expTitle) + '／' + esc(d.stepTitle) + '｜上傳 ' + esc(d.uploadedAt) + (idx >= 0 ? '｜清單第 ' + (idx + 1) + ' / ' + state.grRows.length + ' 筆' : '') + '</p>' +
+      '<div class="grader">' +
+        '<div class="gr-imgs">' + d.images.map((u, k) => '<div class="gr-img"><img src="' + u + '" data-rot="0" data-k="' + k + '">' +
+          '<div class="toolbar"><button class="btn small" data-g="rot" data-k="' + k + '">↻ 旋轉</button><button class="btn small" data-g="zoom" data-k="' + k + '">🔍 放大</button></div></div>').join('') + '</div>' +
+        '<div class="gr-form">' +
+          (d.prompt ? '<p class="hint">拍照提示：' + esc(d.prompt) + '</p>' : '') +
+          aiBoxHtml(d.ai) + (state.grFromAi ? '<p class="hint">已帶入 AI 的建議，請確認或修改後發佈。</p>' : '') +
+          (d.gradeStatus !== 'published' ? '<div class="toolbar"><button class="btn small" data-g="ai">🤖 ' + (d.ai ? '重新請 AI 批改' : '請 AI 批改') + '</button></div>' : '') +
+          d.previous.map(p => '<details class="prev"><summary>第 ' + p.round + ' 次的批改（' + (p.result ? p.result.score + ' / ' + p.result.max : '未批改') + '）</summary>' + gradeHtml(p.result) + '</details>').join('') +
+          d.rubric.map((r, k) => '<div class="gr-item' + (state.grFocus === k ? ' focus' : '') + '" data-k="' + k + '"><div><b>' + (k + 1) + '. ' + esc(r.name) + '</b> <span class="muted">' + r.points + ' 分</span></div>' +
+            (r.check ? '<div class="hint">' + esc(r.check) + '</div>' : '') +
+            '<div class="res-btns">' + d.resultOptions.map((o, n) => '<button class="btn small res ' + (RES_TAG[o] || '') + (state.grSel[k] === o ? ' on' : '') + '" data-g="res" data-k="' + k + '" data-o="' + esc(o) + '">' + (n + 1) + ' ' + esc(o) + '</button>').join('') + '</div>' +
+            '<input class="gr-cmt" data-k="' + k + '" placeholder="這一項的評語（選填）" value="' + esc(prev.items && prev.items[k] ? prev.items[k].comment : '') + '"></div>').join('') +
+          '<label>給學生的話（選填）</label><textarea id="gr-comment" rows="2">' + esc(prev.comment || '') + '</textarea>' +
+          '<div class="gr-score">目前得分：<b id="gr-score"></b></div>' +
+          '<div class="toolbar"><button class="btn" data-g="draft">💾 存草稿</button><button class="btn" data-g="pub">📤 發佈</button>' +
+          '<button class="btn green" data-g="pubnext">📤 發佈並下一位 ➔</button></div>' +
+          '<p class="hint">鍵盤：<b>1／2／3</b> 選目前項目的結果（自動跳下一項），<b>Enter</b> 發佈並下一位。</p>' +
+        '</div></div>';
+    updateGrScore();
+  }
+
+  function updateGrScore() {
+    const d = state.gr;
+    const sc = d.rubric.reduce((t, r, k) => t + (state.grSel[k] === '正確' ? Number(r.points) : 0), 0);
+    const mx = d.rubric.reduce((t, r) => t + Number(r.points), 0);
+    const left = state.grSel.filter(v => !v).length;
+    $('gr-score').textContent = sc + ' / ' + mx + (left ? '（還有 ' + left + ' 項沒選）' : '');
+  }
+
+  function setGrResult(k, o) {
+    state.grSel[k] = o;
+    const nextEmpty = state.grSel.findIndex((v, i) => i > k && !v);
+    state.grFocus = nextEmpty >= 0 ? nextEmpty : Math.min(k + 1, state.gr.rubric.length - 1);
+    document.querySelectorAll('#gr-panel .gr-item').forEach(el => {
+      const i = Number(el.dataset.k);
+      el.classList.toggle('focus', i === state.grFocus);
+      el.querySelectorAll('.res').forEach(btn => btn.classList.toggle('on', state.grSel[i] === btn.dataset.o));
+    });
+    updateGrScore();
+  }
+
+  function saveGrade(publish, goNext) {
+    const d = state.gr;
+    const input = {
+      items: d.rubric.map((_, k) => ({ result: state.grSel[k], comment: document.querySelector('#gr-panel .gr-cmt[data-k="' + k + '"]').value })),
+      comment: $('gr-comment').value
+    };
+    const rows = state.grRows || [];
+    const idx = rows.findIndex(r => r.uploadId === d.uploadId);
+    const next = rows.slice(idx + 1).find(r => r.gradeStatus !== 'published');
+    call('t_gradeUpload', state.token, d.uploadId, input, publish).then(r => {
+      toast((publish ? '已發佈' : '已存草稿') + '：' + r.score + ' / ' + r.max + ' 分');
+      return loadGradeList();
+    }).then(() => {
+      if (goNext && next) openGrader(next.uploadId);
+      else if (goNext) { closeGrader(); toast('這份清單都批完了 👍'); }
+      else openGrader(d.uploadId);
+    });
+  }
+
+  function onGraderClick(ev) {
+    const b = ev.target.closest('[data-g]');
+    if (!b) return;
+    const g = b.dataset.g, k = Number(b.dataset.k);
+    if (g === 'back') { closeGrader(); return; }
+    if (g === 'res') return setGrResult(k, b.dataset.o);
+    if (g === 'rot' || g === 'zoom') {
+      const img = document.querySelector('#gr-panel img[data-k="' + k + '"]');
+      if (g === 'rot') { img.dataset.rot = (Number(img.dataset.rot) + 90) % 360; img.style.transform = 'rotate(' + img.dataset.rot + 'deg)'; }
+      else openPhotoModal([img.src]);
+      return;
+    }
+    if (g === 'ai') {
+      busyMsg('AI 批改中，約 10～40 秒…');
+      return call('t_retryAi', state.token, state.gr.uploadId).then(d => {
+        state.gr = d;
+        const src = d.result || (d.ai && d.ai.ok ? d.ai : null);
+        state.grSel = d.rubric.map((_, k) => src && src.items[k] ? src.items[k].result : '');
+        state.grFromAi = !d.result && !!src;
+        state.grFocus = Math.max(0, state.grSel.findIndex(v => !v));
+        renderGrader();
+        toast('AI 建議已帶入，請確認後發佈。');
+      });
+    }
+    if (g === 'draft') return saveGrade(false, false);
+    if (g === 'pub') return saveGrade(true, false);
+    if (g === 'pubnext') return saveGrade(true, true);
+  }
+
+  function onGraderKey(ev) {
+    if (!state.gr || $('gr-panel').classList.contains('hidden') || $('v-teacher').classList.contains('hidden')) return;
+    if (!$('ph-modal').classList.contains('hidden') || !$('confirm-modal').classList.contains('hidden')) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test((ev.target && ev.target.tagName) || '')) return;
+    const n = ['1', '2', '3'].indexOf(ev.key);
+    if (n >= 0) { ev.preventDefault(); setGrResult(state.grFocus, state.gr.resultOptions[n]); }
+    else if (ev.key === 'Enter') { ev.preventDefault(); saveGrade(true, true); }
+  }
+
+  function publishChecked() {
+    const ids = Array.prototype.map.call(document.querySelectorAll('#gr-body .gr-chk:checked'), x => x.value);
+    if (!ids.length) return toast('請先勾選「已批改・未發佈」的項目。', true);
+    confirmBox('確定發佈 ' + ids.length + ' 筆批改結果給學生？').then(ok => {
+      if (ok) call('t_publishUploads', state.token, ids).then(n => { toast('已發佈 ' + n + ' 筆。'); loadGradeList(); });
+    });
+  }
+
+  function bindGradeEvents() {
+    $('gr-exp').addEventListener('change', loadGradeList);
+    $('gr-status').addEventListener('change', loadGradeList);
+    $('gr-refresh').addEventListener('click', () => { state.exps = null; loadGradeList(); });
+    $('gr-pubsel').addEventListener('click', publishChecked);
+    $('gr-all').addEventListener('change', e => document.querySelectorAll('#gr-body .gr-chk').forEach(c => { c.checked = e.target.checked; }));
+    $('gr-body').addEventListener('click', e => { const b = e.target.closest('[data-gopen]'); if (b) openGrader(b.dataset.gopen); });
+    $('gr-panel').addEventListener('click', onGraderClick);
+    document.addEventListener('keydown', onGraderKey);
+    $('ph-close').addEventListener('click', () => $('ph-modal').classList.add('hidden'));
+    $('ph-rot').addEventListener('click', () => document.querySelectorAll('#ph-imgs img').forEach(img => {
+      img.dataset.rot = (Number(img.dataset.rot) + 90) % 360; img.style.transform = 'rotate(' + img.dataset.rot + 'deg)';
+    }));
+  }
+
+  function bindExperimentEvents() {
+    $('ex-new').addEventListener('click', newExperiment);
+    $('ex-tpl').addEventListener('change', e => {
+      const id = e.target.value;
+      if (!id) return;
+      e.target.value = '';
+      call('t_createFromTemplate', state.token, id).then(newId => call('t_getExperiment', state.token, newId)).then(exp => {
+        toast('已從範本建立（草稿），請指派班級並開放。');
+        loadExps(); openEditor(exp);
+      });
+    });
+    $('ex-body-t').addEventListener('click', onExpListClick);
+    $('ed-steps').addEventListener('click', onEditorAction);
+    $('ed-steps').addEventListener('change', e => {
+      if (e.target.classList.contains('ph-mode')) { collectEditor(); renderSteps(); return; }
+      if (e.target.classList.contains('ph-trial')) { onTrialPick(e); return; }
+      if (!e.target.classList.contains('st-haschart')) return;
+      const on = e.target.checked;
+      collectEditor();
+      const st = state.editExp.steps[Number(e.target.closest('.step-card').dataset.i)];
+      st.content.chart = on ? (st.content.chart || blankChart()) : null;
+      renderSteps();
+    });
+    $('ed-add-info').addEventListener('click', () => addStep('info'));
+    $('ed-add-quiz').addEventListener('click', () => addStep('quiz'));
+    $('ed-add-photo').addEventListener('click', () => addStep('photo'));
+    $('ed-save').addEventListener('click', saveExperiment);
+    $('ed-cancel').addEventListener('click', () => confirmBox('還沒儲存的修改會消失，確定離開？').then(ok => ok && closeEditor()));
+
+    $('st-list').addEventListener('click', e => { const b = e.target.closest('[data-sexp]'); if (b) openStudentExp(b.dataset.sexp); });
+    $('ex-back').addEventListener('click', enterStudent);
+    $('ex-steps').addEventListener('click', e => {
+      const b = e.target.closest('[data-step]');
+      if (!b || b.disabled) return;
+      state.sxCur = b.dataset.step === 'result' ? 'result' : Number(b.dataset.step);
+      renderExp();
+    });
+    $('ex-body').addEventListener('change', e => { if (e.target.classList.contains('ph-file')) onPhotoPick(e); else onChoice(e); });
+    $('ex-body').addEventListener('click', onExpBodyClick);
+  }
+
+  // ---------- 事件綁定 ----------
+  document.querySelectorAll('#v-login .tab').forEach(b => b.addEventListener('click', () => setLoginTab(b.dataset.tab)));
+  $('ls-school').addEventListener('change', onSchoolChange);
+  $('ls-class').addEventListener('change', onClassChange);
+  $('ls-go').addEventListener('click', studentLogin);
+  $('ls-pw').addEventListener('keydown', e => { if (e.key === 'Enter') studentLogin(); });
+  $('ls-google').addEventListener('click', () => call('studentGoogleLogin').then(afterStudentLogin));
+  $('lt-go').addEventListener('click', teacherLogin);
+  $('lt-pw').addEventListener('keydown', e => { if (e.key === 'Enter') teacherLogin(); });
+  $('lt-google').addEventListener('click', () => call('teacherGoogleLogin').then(res => { saveSession(res); enterTeacher(); }));
+
+  $('cp-go').addEventListener('click', submitChangePw);
+  $('cp-cancel').addEventListener('click', () => state.pwReturn === 'v-student' ? enterStudent() : show('v-teacher'));
+  bindExperimentEvents();
+  bindGradeEvents();
+  $('st-pw').addEventListener('click', () => openChangePw('', 'v-student'));
+  $('st-logout').addEventListener('click', logout);
+  $('tc-pw').addEventListener('click', () => openChangePw('', 'v-teacher'));
+  $('tc-logout').addEventListener('click', logout);
+  document.querySelectorAll('[data-ttab]').forEach(b => b.addEventListener('click', () => setTeacherTab(b.dataset.ttab)));
+
+  $('nc-go').addEventListener('click', createClass);
+  $('cd-close').addEventListener('click', closeClass);
+  $('cd-save').addEventListener('click', saveClass);
+  $('cd-import').addEventListener('click', importRoster);
+  $('cd-resetall').addEventListener('click', () => resetPasswords([], '全班'));
+  $('cd-delete').addEventListener('click', deleteClass);
+  $('cls-body').addEventListener('click', e => { const b = e.target.closest('[data-open]'); if (b) openClass(b.dataset.open); });
+  $('cd-body').addEventListener('click', e => {
+    const r = e.target.closest('[data-reset]');
+    if (r) return resetPasswords([r.dataset.reset], '這位學生');
+    const d = e.target.closest('[data-del]');
+    if (d) deleteStudent(d.dataset.del, d.dataset.label);
+  });
+
+  $('nt-go').addEventListener('click', createTeacher);
+  bindAiEvents();
+  $('tch-body').addEventListener('click', e => {
+    const r = e.target.closest('[data-treset]');
+    if (r) {
+      return confirmBox('確定要重設「' + r.dataset.label + '」的密碼嗎？').then(ok => {
+        if (ok) call('a_resetTeacherPassword', state.token, r.dataset.treset).then(pw => showCredsTeacher('重設後的密碼', r.dataset.label, pw));
+      });
+    }
+    const a = e.target.closest('[data-tactive]');
+    if (a) call('a_setTeacherActive', state.token, a.dataset.tactive, a.dataset.to === '1').then(loadTeachers);
+  });
+
+  $('cred-print').addEventListener('click', printCreds);
+  $('cred-copy').addEventListener('click', copyCreds);
+  $('cred-close').addEventListener('click', () => {
+    confirmBox('關閉後就看不到這些密碼了，確定已經保存？').then(ok => { if (ok) $('cred-modal').classList.add('hidden'); });
+  });
+
+  // 已經用提示框顯示過的錯誤，不再當成未處理錯誤丟到主控台
+  window.addEventListener('unhandledrejection', ev => { if (ev.reason && ev.reason.__shown) ev.preventDefault(); });
+
+  // ---------- 啟動 ----------
+  setLoginTab(window.INITIAL_VIEW === 'teacher' ? 'tch' : 'stu');
+  if (state.token && state.role === 'student') enterStudent();
+  else if (state.token && (state.role === 'teacher' || state.role === 'admin')) enterTeacher();
+  else { show('v-login'); loadLoginOptions().catch(() => {}); }
+})();
+</script>

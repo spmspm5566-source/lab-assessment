@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.local
+.claude/
+# 不公開：觀察其他學校系統的筆記、課本頁照片
+參考系統觀察.md
+測試照片_P55.jpg

@@ -1,0 +1,31 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --color-brand: #2563eb;
+  --color-brand-soft: #eef2ff;
+  --color-ink: #1f2933;
+  --color-muted: #667085;
+  --color-line: #e4e7ec;
+  --color-page: #f3f5f8;
+  --color-ok: #16a34a;
+  --color-bad: #dc2626;
+}
+
+html { -webkit-text-size-adjust: 100%; }
+body { background: var(--color-page); color: var(--color-ink); font-size: 17px; }
+/* iPhone 瀏海、底部橫條 */
+.safe-top { padding-top: env(safe-area-inset-top); }
+.safe-bottom { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+/* 輸入框字級 ≥16px，iPhone 才不會自動放大 */
+input, select, textarea { font-size: 17px; }
+/* 手機鍵盤打開時（ui.tsx useKeyboardFit）：底部作答列先藏起來、頂部標題列跟著捲走，讓格子留在可見區 */
+.kb-open .kb-hide { display: none; }
+.kb-open .app-header { position: static; }
+.kb-open main { padding-bottom: 60vh; }  /* 最後幾格也能捲到鍵盤上方 */
+.stem { white-space: pre-wrap; line-height: 1.75; }
+table.tbl { border-collapse: collapse; width: 100%; font-size: 15px; }
+table.tbl th, table.tbl td { border-bottom: 1px solid var(--color-line); padding: 8px 6px; text-align: left; vertical-align: top; }
+table.tbl th { background: #f9fafb; position: sticky; top: 0; z-index: 1; font-weight: 600; white-space: nowrap; }
+table.tbl td.sticky-col, table.tbl th.sticky-col { position: sticky; left: 0; background: #fff; z-index: 2; }
+table.tbl th.sticky-col { background: #f9fafb; z-index: 3; }

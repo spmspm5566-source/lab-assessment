@@ -1,0 +1,103 @@
+// 本機假資料後端（npm run dev:mock）：PGlite 套正式 migration，直接呼叫闖關系統資料夾裡的 lab handle()。
+// 後端程式在 F:\數位差異化教學系統\新版（可用環境變數 LAB_BACKEND 指到別處）。
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const BACKEND = process.env.LAB_BACKEND || path.resolve(import.meta.dirname, '../../../數位差異化教學系統/新版');
+const imp = (p: string) => import(pathToFileURL(path.join(BACKEND, p)).href);
+
+const DOMAIN = 'school.test';
+const SECRET = 'mock-secret';
+export const ACCOUNTS = [
+  { email: 'owner@' + DOMAIN, label: '管理老師（系統管理者）' },
+  { email: 'teacher@' + DOMAIN, label: '王老師' },
+  { email: 's1@' + DOMAIN, label: '810 1 號 陳小明' },
+  { email: 's2@' + DOMAIN, label: '810 2 號 林小華' },
+  { email: 's3@' + DOMAIN, label: '810 3 號 張小美' },
+  { email: 'new@' + DOMAIN, label: '還沒綁定座號的學生' },
+];
+
+let ready: Promise<void> | null = null;
+let handle: (ctx: unknown, email: string, call: unknown) => Promise<unknown>;
+let ctx: () => unknown;
+let relayMod: { sign: (s: string, p: object) => Promise<string>; verify: (s: string, t: string) => Promise<any> };
+const files: Record<string, { mime: string; data: string; name: string }> = {};
+const usedPut = new Set<string>();
+let seq = 0;
+
+/** 假 AI：看照片張數給個像樣的結果（第一項正確、其餘需修正），信心 0.85 */
+function fakeAi(body: any) {
+  const text: string = body.messages[0].content.at?.(-1)?.text || '';
+  const names = [...text.matchAll(/^\d+\. ([^：\n]+)/gm)].map(m => m[1]);
+  const reply = names.length
+    ? { items: names.map((n, i) => ({ name: n, result: i === 0 ? '正確' : i === 1 ? '需修正' : '正確', comment: i === 1 ? '（假 AI）有一個數據和標準答案差太多，請再檢查。' : '（假 AI）這一項做得很好。' })), summary: '（假 AI）讀到：水 0→15℃、沙拉油 0→30℃', overall: '（假 AI）整體不錯，修正第 2 項會更好。', confidence: 0.85 }
+    : null;
+  return { model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: reply ? JSON.stringify(reply) : '連線成功' }], usage: { input_tokens: 1500, output_tokens: 300 } };
+}
+
+export function init() {
+  return (ready ||= (async () => {
+    const { newPg, pgliteDb } = await imp('tests/api/pgliteDb.ts');
+    ({ handle } = await imp('supabase/functions/lab/handler.ts'));
+    relayMod = await imp('supabase/functions/lab/relay.ts');
+    const db = pgliteDb(await newPg());
+    const orgId = crypto.randomUUID();
+    await db.insert('organizations', [{ id: orgId, name: '測試國中', email_domain: DOMAIN }]);
+    await db.insert('org_members', [{ org_id: orgId, email: 'owner@' + DOMAIN, name: '管理老師', role: 'owner' }, { org_id: orgId, email: 'teacher@' + DOMAIN, name: '王老師', role: 'teacher' }]);
+    await db.insert('roster', [
+      { org_id: orgId, cls: '810', seat: '1', name: '陳小明', email: 's1@' + DOMAIN },
+      { org_id: orgId, cls: '810', seat: '2', name: '林小華', email: 's2@' + DOMAIN },
+      { org_id: orgId, cls: '810', seat: '3', name: '張小美', email: 's3@' + DOMAIN },
+      { org_id: orgId, cls: '810', seat: '4', name: '黃小傑' },
+      { org_id: orgId, cls: '811', seat: '1', name: '李大同' },
+    ]);
+    const relay = {
+      url: '/__mock/relay', secret: SECRET,
+      async get(ids: string[]) { return ids.map(id => ({ id, ...files[id] })); },
+      async trash() {},
+    };
+    const ai = { hasKey: true, async create(body: unknown) { await new Promise(r => setTimeout(r, 800)); return fakeAi(body); } };
+    ctx = () => ({ db, now: Date.now(), relay, ai });
+    // 預先建一個開放給 810 的「實驗 5-1」，加一個 AI 批改的照片步驟
+    const T = 'teacher@' + DOMAIN;
+    const id = await call(T, 'fromTemplate', { id: 'heat51' });
+    const e = await call(T, 'getExpT', { expId: id });
+    const rubric = await call(T, 'defaultRubric');
+    e.steps.push({ type: 'photo', title: '拍照上傳紀錄頁', content: { prompt: '請把整張紀錄頁直拍，字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'ai', strictness: 'normal', referenceData: '水 0,2.5,5,7.5,10,12.5℃；沙拉油 0,5,10,15,20,25℃', rubric } });
+    await call(T, 'saveExp', { exp: { ...e, classes: ['810'], status: 'open' } });
+    console.log('[mock] 假資料已就緒');
+  })());
+}
+
+async function call(email: string, action: string, args: object = {}) {
+  const r: any = await handle(ctx(), email, { action, args });
+  if (!r.ok) throw new Error(action + '：' + r.error);
+  return r.data;
+}
+
+export async function api(email: string, c: unknown) {
+  await init();
+  return handle(ctx(), email || '', c);
+}
+
+/** 假中繼站：照 relay/Relay.gs 的規則 */
+export async function relay(body: string) {
+  await init();
+  try {
+    const b = JSON.parse(body);
+    const p = await relayMod.verify(SECRET, b.ticket);
+    if (!p || p.op !== b.op) throw new Error('憑證不正確');
+    if (!(p.exp > Date.now())) throw new Error('憑證已過期');
+    if (p.op === 'put') {
+      if (usedPut.has(p.t)) throw new Error('這張憑證已經用過');
+      if ((b.files || []).length !== p.n) throw new Error('照片張數不對');
+      usedPut.add(p.t);
+      const out = b.files.map((f: any, k: number) => { const id = 'mock' + ++seq; files[id] = { mime: f.mime, data: f.data, name: p.names[k] }; return { id, mime: f.mime }; });
+      return { ok: true, files: out, receipt: await relayMod.sign(SECRET, { t: p.t, files: out }) };
+    }
+    if (p.op === 'get') return { ok: true, files: p.ids.map((id: string) => ({ id, ...files[id] })) };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
