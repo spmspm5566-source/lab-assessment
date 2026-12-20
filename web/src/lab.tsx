@@ -6,7 +6,10 @@ export const LETTERS = 'ABCDEF';
 export interface Chart { title: string; xLabel: string; yLabel: string; x: number[]; series: { name: string; values: number[]; color: string }[] }
 export interface GradeItem { name: string; result: string; comment: string; score: number; points: number }
 export interface Grade { items: GradeItem[]; comment: string; score: number; max: number; gradedBy?: string; gradedAt?: string }
-export interface AiResult { ok: boolean; error?: string; items?: GradeItem[]; summary?: string; overall?: string; confidence?: number; score?: number; max?: number; review?: boolean; reasons?: string[] }
+export interface AiOther { model: string; score: number; max: number; confidence: number; summary: string; overall: string; items: { name: string; result: string; comment: string }[] }
+/** 兩次批改的比對：cross＝主、副模型交叉比對；same＝同一個模型批兩次；single＝只批了一次 */
+export interface AiCheck { kind?: 'cross' | 'same' | 'single'; agree: boolean; ratio: number; note?: string; other?: AiOther | null }
+export interface AiResult { ok: boolean; error?: string; model?: string; items?: GradeItem[]; summary?: string; overall?: string; confidence?: number; score?: number; max?: number; review?: boolean; reasons?: string[]; check?: AiCheck }
 export interface Student { key: string; cls: string; seat: string; name: string }
 export interface Me { email: string; isTeacher: boolean; isOwner: boolean; teacherName: string; impersonating: boolean; student: Student | null }
 
@@ -58,7 +61,39 @@ export function AiBox({ ai }: { ai: AiResult | null | undefined }) {
       </div>
       {!!ai.reasons?.length && <div className="mt-1 text-sm text-muted">原因：{ai.reasons.join('；')}</div>}
       {ai.summary && <div className="mt-1 text-sm text-muted">AI 讀到：{ai.summary}</div>}
+      {ai.check?.note && <div className="mt-1 text-sm text-muted">備援：{ai.check.note}</div>}
+      {ai.check?.other && <AiCompare ai={ai} other={ai.check.other} cross={ai.check.kind === 'cross'} ratio={ai.check.ratio} />}
     </div>
+  );
+}
+
+/** 兩個模型（或同模型兩次）的判斷並排 */
+function AiCompare({ ai, other, cross, ratio }: { ai: AiResult; other: AiOther; cross: boolean; ratio: number }) {
+  const short = (m?: string) => String(m || '').replace(/-\d{8}$/, '');
+  const first = cross ? short(ai.model) : '第 1 次', second = cross ? short(other.model) : '第 2 次';
+  const same = (ai.items || []).every((x, i) => x.result === other.items[i]?.result);
+  return (
+    <details className="mt-2 rounded-lg bg-white p-2 text-sm" open={!same}>
+      <summary className="cursor-pointer font-medium">
+        {cross ? '🔀 兩個模型交叉比對' : '🔁 同一個模型批兩次'}：{same ? '各項結果一致' : '各項結果不同'}・讀到的數字相符 {Math.round(ratio * 100)}%
+      </summary>
+      <table className="tbl mt-1">
+        <thead><tr><th>項目</th><th>{first}（{ai.score}/{ai.max}）</th><th>{second}（{other.score}/{other.max}）</th></tr></thead>
+        <tbody>
+          {(ai.items || []).map((x, i) => {
+            const y = other.items[i];
+            return (
+              <tr key={i}>
+                <td>{x.name}</td>
+                <td><Tag color={RES_COLOR[x.result]}>{x.result}</Tag>{x.comment && <div className="text-muted">{x.comment}</div>}</td>
+                <td>{y ? <><Tag color={RES_COLOR[y.result]}>{y.result}</Tag>{y.comment && <div className="text-muted">{y.comment}</div>}</> : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {other.summary && <div className="mt-1 text-muted">{second} 讀到：{other.summary}</div>}
+    </details>
   );
 }
 
