@@ -1,4 +1,4 @@
-// 實驗編輯器：基本資料、開放時段、指派班級、步驟（說明頁／題目頁＋參考圖／照片上傳＋評分規準＋AI 試批）
+// 實驗編輯器：基本資料、開放時段、指派班級、步驟（說明頁／題目頁＋參考圖／照片上傳＋評分規準＋AI 試批／實驗推論＋選項）
 import { useState } from 'react';
 import { call, compressImage } from '../api.ts';
 import { Btn, Card, Input, Muted, Select, cx, errMsg, useLoad, useUi } from '../ui.tsx';
@@ -11,9 +11,19 @@ export interface EditExp {
   classes: string[]; config: any; steps: any[]; hasAttempts?: boolean;
 }
 
-const STEP_NAME: Record<string, string> = { info: '📄 說明頁', quiz: '📝 題目頁', photo: '📷 照片上傳' };
+const STEP_NAME: Record<string, string> = { info: '📄 說明頁', quiz: '📝 題目頁', photo: '📷 照片上傳', reflect: '🧠 實驗推論' };
 const blankRubric = () => ({ name: '', check: '', points: 1 });
 const blankPhoto = () => ({ type: 'photo', title: '拍照上傳紀錄', content: { prompt: '請把整張紀錄頁直拍，字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'manual', strictness: 'normal', referenceData: '', rubric: [blankRubric()] } });
+const ex = (text: string) => ({ text, exclusive: true });
+const op = (text: string) => ({ text, exclusive: false });
+/** 新的推論步驟：通用選項；可按「AI 產生選項草稿」依實驗內容改寫 */
+const blankReflect = () => ({ type: 'reflect', title: '實驗推論', content: {
+  intro: '看著你剛剛的數據和圖表回答。每題可以勾選（可複選），也可以在下面自己寫。', aiFeedback: true, items: [
+    { prompt: '從你的數據和圖表，可以推論出什麼？', multi: true, options: [ex('無法判斷')] },
+    { prompt: '你的實驗結果符合預期嗎？', multi: false, options: [op('符合'), op('大致符合，但有幾個數據怪怪的'), op('不符合'), ex('無法判斷')] },
+    { prompt: '如果有誤差，可能是哪裡造成的？', multi: true, options: [op('變因：控制變因沒有保持相同'), op('變因：測量工具不準確'), op('操作：讀刻度時沒有平視，或讀錯刻度'), op('操作：計時不準'), op('操作：記錄時寫錯數字'), ex('無明顯誤差'), ex('無法判斷')] },
+    { prompt: '如果再做一次，要怎麼改進？', multi: true, options: [op('控制好變因再做一次'), op('分工合作，計時與讀數分開'), op('重複做幾次，取平均值'), ex('無'), ex('無法判斷')] },
+  ] } });
 const blankChart = () => ({ title: '', xLabel: '', yLabel: '', x: [], series: [{ name: '', values: [], color: '#2563eb' }] });
 const parseNums = (s: string) => String(s || '').split(/[,，、\s]+/).filter(x => x !== '').map(Number);
 const label = 'mb-1 mt-3 block text-sm font-medium text-muted';
@@ -39,7 +49,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
   const move = (i: number, d: number) => setE(v => { const s = [...v.steps]; s.splice(i + d, 0, s.splice(i, 1)[0]); return { ...v, steps: s }; });
   const addStep = (type: string) => setE(v => {
     const n = v.steps.filter(s => s.type === type).length + 1;
-    const st = type === 'info' ? { type: 'info', title: '說明', content: { text: '' } } : type === 'photo' ? blankPhoto()
+    const st = type === 'info' ? { type: 'info', title: '說明', content: { text: '' } } : type === 'photo' ? blankPhoto() : type === 'reflect' ? blankReflect()
       : { type: 'quiz', title: `題目（第 ${n} 頁）`, content: { intro: '', chart: null }, questions: [blankQuestion()] };
     return { ...v, steps: [...v.steps, st] };
   });
@@ -96,7 +106,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
       </Card>
 
       {e.steps.map((st, i) => (
-        <Card key={st.id || 'new' + i} className={cx('border-l-4', st.type === 'info' ? 'border-amber-400' : st.type === 'quiz' ? 'border-blue-400' : 'border-green-500')}
+        <Card key={st.id || 'new' + i} className={cx('border-l-4', st.type === 'info' ? 'border-amber-400' : st.type === 'quiz' ? 'border-blue-400' : st.type === 'reflect' ? 'border-purple-400' : 'border-green-500')}
           title={`步驟 ${i}｜${STEP_NAME[st.type]}`}
           right={<div className="flex gap-1">
             <Btn small kind="plain" disabled={i === 0} onClick={() => move(i, -1)}>↑</Btn>
@@ -110,12 +120,14 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
           </>}
           {st.type === 'quiz' && <QuizEditor st={st} i={i} setStep={f => setStep(i, f)} />}
           {st.type === 'photo' && <PhotoEditor st={st} setStep={f => setStep(i, f)} />}
+          {st.type === 'reflect' && <ReflectEditor st={st} exp={e} setStep={f => setStep(i, f)} />}
         </Card>
       ))}
       <div className="flex flex-wrap gap-2">
         <Btn kind="ghost" onClick={() => addStep('info')}>＋ 說明頁</Btn>
         <Btn kind="ghost" onClick={() => addStep('quiz')}>＋ 題目頁</Btn>
         <Btn kind="ghost" onClick={() => addStep('photo')}>＋ 照片上傳</Btn>
+        <Btn kind="ghost" onClick={() => addStep('reflect')}>＋ 實驗推論</Btn>
         <Btn className="ml-auto" disabled={saving} onClick={save}>💾 儲存</Btn>
       </div>
     </div>
@@ -174,6 +186,48 @@ function QuizEditor({ st, i, setStep }: { st: any; i: number; setStep: (f: (s: a
       </div>
     ))}
     <Btn kind="ghost" className="mt-3" onClick={() => setStep(s => { s.questions.push(blankQuestion()); return s; })}>＋ 新增題目</Btn>
+  </>;
+}
+
+/** 實驗推論：題目＋預測選項（可複選／單選、互斥選項），AI 回饋開關，AI 產生選項草稿 */
+function ReflectEditor({ st, exp, setStep }: { st: any; exp: EditExp; setStep: (f: (s: any) => any) => void }) {
+  const { toast, ask } = useUi();
+  const [drafting, setDrafting] = useState(false);
+  const c = st.content;
+  const setC = (f: (c: any) => void) => setStep(s => { f(s.content); return s; });
+  const draft = async () => {
+    if (!await ask('請 AI 依這個實驗的說明、拍照提示與評分規準，重新產生推論題目和選項？會取代目前的題目（用 1 次 AI 額度）。', '產生')) return;
+    setDrafting(true);
+    try { const items = await call('reflectDraft', { exp }); setC(cc => { cc.items = items; }); toast('已產生草稿，請檢查後再儲存'); }
+    catch (x) { toast(errMsg(x)); } finally { setDrafting(false); }
+  };
+  return <>
+    <label className={label}>頁首說明（顯示給學生）</label>
+    <textarea className={area} rows={2} value={c.intro} onChange={x => setC(cc => { cc.intro = x.target.value; })} />
+    <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={c.aiFeedback !== false} onChange={x => setC(cc => { cc.aiFeedback = x.target.checked; })} /> 學生可以按「請 AI 看看」（AI 對照他上傳的紀錄頁照片給回饋，每人最多 2 次）</label>
+    <Muted className="mt-1">不計分。學生每題可勾選（可複選）也可自己寫；勾了「互斥」選項（如「無」「無法判斷」）就不能再勾別的。</Muted>
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Btn small kind="plain" disabled={drafting} onClick={draft}>{drafting ? '🤖 AI 產生中，約 10～30 秒…' : '🤖 AI 產生選項草稿（用 1 次額度）'}</Btn>
+      <span className="text-sm text-muted">依實驗說明、拍照提示與評分規準預測學生常見答案</span>
+    </div>
+    {c.items.map((it: any, j: number) => (
+      <div key={it.id || 'r' + j} className="mt-4 rounded-xl border border-line p-3">
+        <div className="flex flex-wrap items-center gap-2"><b>第 {j + 1} 題</b>
+          <Select value={it.multi === false ? 'single' : 'multi'} onChange={v => setC(cc => { cc.items[j].multi = v === 'multi'; })} options={[{ value: 'multi', label: '可複選' }, { value: 'single', label: '單選' }]} />
+          <Btn small kind="danger" className="ml-auto" onClick={() => (c.items.length <= 1 ? toast('至少要有一題') : setC(cc => { cc.items.splice(j, 1); }))}>刪除此題</Btn></div>
+        <label className={label}>題目</label><Input value={it.prompt} onChange={x => setC(cc => { cc.items[j].prompt = x.target.value; })} />
+        <label className={label}>預測選項（學生寫不出來時可以勾）</label>
+        {it.options.map((o: any, k: number) => (
+          <div key={k} className="mb-2 flex items-center gap-2">
+            <Input value={o.text} onChange={x => setC(cc => { cc.items[j].options[k].text = x.target.value; })} />
+            <label className="flex shrink-0 items-center gap-1 text-sm text-muted"><input type="checkbox" className="h-4 w-4" checked={!!o.exclusive} onChange={x => setC(cc => { cc.items[j].options[k].exclusive = x.target.checked; })} />互斥</label>
+            <Btn small kind="plain" onClick={() => setC(cc => { cc.items[j].options.splice(k, 1); })}>✕</Btn>
+          </div>
+        ))}
+        {it.options.length < 15 && <Btn small kind="plain" onClick={() => setC(cc => { cc.items[j].options.push({ text: '', exclusive: false }); })}>＋ 選項</Btn>}
+      </div>
+    ))}
+    {c.items.length < 8 && <Btn kind="ghost" className="mt-3" onClick={() => setC(cc => { cc.items.push({ prompt: '', multi: true, options: [{ text: '無法判斷', exclusive: true }] }); })}>＋ 新增題目</Btn>}
   </>;
 }
 

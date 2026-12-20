@@ -1,4 +1,4 @@
-// 學生：我的實驗 → 作答（步驟分頁：說明／題目／照片）→ 送出後學習分析
+// 學生：我的實驗 → 作答（步驟分頁：說明／題目／照片／實驗推論）→ 送出後學習分析
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.ts';
 import { Btn, Card, ErrorBox, Loading, Muted, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
@@ -42,9 +42,10 @@ function MyExps({ onOpen }: { onOpen: (id: string) => void }) {
 interface Round { uploadId: string; round: number; uploadedAt: string; photoCount: number; status: string; aiMode: boolean; result: Grade | null; retake?: { message: string; items: { name: string; comment: string }[] } | null }
 interface PhotoState { rounds: Round[]; canUpload: boolean; replace: boolean; roundsLeft: number; reason: string }
 interface Step {
-  id: string; type: 'info' | 'quiz' | 'photo'; title: string; content: any;
+  id: string; type: 'info' | 'quiz' | 'photo' | 'reflect'; title: string; content: any;
   questions?: { id: string; stem: string; options: string[]; points: number }[];
   photo?: PhotoState;
+  reflect?: ReflectState;
 }
 interface Exp { expId: string; title: string; tag: string; description: string; unlockMode: string; open: boolean; steps: Step[]; doneStepIds: string[]; answers: Record<string, number>; submitted: boolean; result: any }
 
@@ -127,6 +128,8 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
             else setX(v => v && { ...v, doneStepIds: res.doneStepIds, steps: v.steps.map(s => (s.id === st.id ? { ...s, photo: res.photo } : s)) });
           }}
           onNext={() => next(x.doneStepIds)} onSubmit={() => submitAll()} />}
+        {st?.type === 'reflect' && <ReflectStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
+          onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
       </Card>
       {busy && <div className="fixed inset-0 z-50 grid place-items-center bg-black/30"><div className="max-w-xs rounded-2xl bg-white p-5 text-center shadow-xl"><div className="mb-2 text-3xl">⏳</div>{busy}</div></div>}
     </div>
@@ -207,6 +210,107 @@ function QuizStep({ st, no, x, setX, busy, isLast, onNext, onSubmit }: {
         {isLast
           ? <Btn className="w-full bg-ok" disabled={busy} onClick={() => go(onSubmit)}>確認送出全部作答並查看分析 ✅</Btn>
           : <Btn className="w-full" disabled={busy} onClick={() => go(onNext)}>完成本頁，前往下一步 ➔</Btn>}
+      </>}
+    </>
+  );
+}
+
+type Picks = Record<string, number[]>;
+type Texts = Record<string, string>;
+interface ReflectState { picks: Picks; texts: Texts; feedback: { at: string; text: string }[]; aiLeft: number }
+
+/** 實驗推論：每題可勾選（互斥選項會清掉其他勾選）也可自己寫；自動暫存；可請 AI 對照照片給回饋 */
+function ReflectStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
+  st: Step; no: number; x: Exp; setX: (f: (v: Exp | null) => Exp | null) => void; isLast: boolean; setBusy: (s: string) => void;
+  onNext: (done: string[]) => void; onSubmit: (before: () => Promise<unknown>) => void;
+}) {
+  const { toast } = useUi();
+  const rs: ReflectState = st.reflect || { picks: {}, texts: {}, feedback: [], aiLeft: 0 };
+  const items: { id: string; prompt: string; multi: boolean; options: { text: string; exclusive: boolean }[] }[] = st.content.items || [];
+  const [picks, setPicks] = useState<Picks>(rs.picks);
+  const [texts, setTexts] = useState<Texts>(rs.texts);
+  const [saved, setSaved] = useState('');
+  const timer = useRef(0);
+  const ro = x.submitted;
+  const args = (p: Picks, t: Texts) => ({ expId: x.expId, stepId: st.id, picks: p, texts: t });
+  const setState = (r: ReflectState) => setX(v => v && { ...v, steps: v.steps.map(s => (s.id === st.id ? { ...s, reflect: r } : s)) });
+  const autosave = (p: Picks, t: Texts) => {
+    setSaved('儲存中…');
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      call('saveReflect', args(p, t)).then(() => setSaved('已自動儲存 ' + new Date().toTimeString().slice(0, 5)), e => setSaved('沒有存到：' + errMsg(e)));
+    }, 1000);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const toggle = (it: typeof items[number], k: number) => {
+    if (ro) return;
+    const cur = picks[it.id] || [];
+    let n: number[];
+    if (cur.includes(k)) n = cur.filter(v => v !== k);
+    else if (!it.multi || it.options[k].exclusive) n = [k];
+    else n = [...cur.filter(v => !it.options[v]?.exclusive), k];
+    const p = { ...picks, [it.id]: n };
+    setPicks(p); autosave(p, texts);
+  };
+  const write = (id: string, v: string) => { const t = { ...texts, [id]: v }; setTexts(t); autosave(picks, t); };
+  const missing = () => items.map((it, j) => ((picks[it.id] || []).length || (texts[it.id] || '').trim() ? 0 : j + 1)).filter(Boolean);
+  const askAi = async () => {
+    const m = missing();
+    if (m.length) return toast('請先完成第 ' + m.join('、') + ' 題，再請 AI 看看');
+    clearTimeout(timer.current);
+    setBusy('AI 正在看你的紀錄頁和推論，約 10～30 秒…');
+    try { setState(await call<ReflectState>('reflectFeedback', args(picks, texts))); setSaved(''); toast('AI 回饋在下方'); }
+    catch (e) { toast(errMsg(e)); } finally { setBusy(''); }
+  };
+  const finish = async () => {
+    const m = missing();
+    if (m.length) return toast('第 ' + m.join('、') + ' 題還沒作答（可以勾選，也可以自己寫）');
+    clearTimeout(timer.current);
+    const save = () => call<{ doneStepIds: string[] }>('saveReflect', { ...args(picks, texts), complete: true });
+    if (isLast) return onSubmit(save);
+    setBusy('儲存中…');
+    try { const r = await save(); setX(v => v && { ...v, doneStepIds: r.doneStepIds }); onNext(r.doneStepIds); }
+    catch (e) { toast(errMsg(e)); } finally { setBusy(''); }
+  };
+  return (
+    <>
+      <StepTitle no={no} title={st.title} />
+      {st.content.intro && <div className="mb-2 rounded-xl bg-purple-50 p-3">🧠 {st.content.intro}</div>}
+      {items.map((it, j) => (
+        <div key={it.id} className="my-5">
+          <div className="stem mb-2 font-medium">{j + 1}. {it.prompt} <span className="text-sm font-normal text-muted">（{it.multi ? '可複選' : '單選'}）</span></div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {it.options.map((o, k) => {
+              const on = (picks[it.id] || []).includes(k);
+              return (
+                <button key={k} type="button" disabled={ro} onClick={() => toggle(it, k)}
+                  className={cx('flex min-h-12 items-center gap-2 rounded-xl border px-3 py-2 text-left', on ? 'border-brand bg-brand-soft font-medium text-brand' : 'border-line bg-white hover:bg-slate-50', o.exclusive && !on && 'text-muted', ro && 'cursor-default')}>
+                  <span className={cx('grid h-5 w-5 shrink-0 place-items-center border text-xs', it.multi ? 'rounded' : 'rounded-full', on ? 'border-brand bg-brand text-white' : 'border-slate-300')}>{on && '✓'}</span>
+                  {o.text}
+                </button>
+              );
+            })}
+          </div>
+          <textarea className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3 py-2" rows={2} maxLength={500} disabled={ro}
+            placeholder={ro ? '' : '也可以自己寫你的看法（選填）'} value={texts[it.id] || ''} onChange={e => write(it.id, e.target.value)} />
+        </div>
+      ))}
+      {rs.feedback.length > 0 && (
+        <div className="my-4 grid gap-2">
+          {rs.feedback.map((f, k) => (
+            <div key={k} className="rounded-xl bg-blue-50 p-3"><b>🤖 AI 回饋{rs.feedback.length > 1 ? `（第 ${k + 1} 次）` : ''}：</b>{f.text}</div>
+          ))}
+        </div>
+      )}
+      {!ro && <>
+        <p className="mb-2 h-5 text-sm text-muted">{saved}</p>
+        {st.content.aiFeedback && (
+          <Btn kind="ghost" className="mb-2 w-full" disabled={rs.aiLeft <= 0} onClick={askAi}>
+            {rs.aiLeft > 0 ? `🤖 請 AI 看看我的推論（對照我的紀錄頁，還可以用 ${rs.aiLeft} 次）` : '🤖 AI 回饋已用完，可以依回饋修改後完成'}
+          </Btn>
+        )}
+        {isLast ? <Btn className="w-full bg-ok" onClick={finish}>確認送出全部作答並查看分析 ✅</Btn>
+          : <Btn className="w-full" onClick={finish}>完成推論，前往下一步 ➔</Btn>}
       </>}
     </>
   );

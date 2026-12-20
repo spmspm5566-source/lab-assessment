@@ -7,6 +7,7 @@ import { StatusTag, Tag } from '../lab.tsx';
 import { Editor, type EditExp } from './Editor.tsx';
 import { Grading } from './Grading.tsx';
 import { AiSettings } from './AiSettings.tsx';
+import { ReflectReport } from './ReflectReport.tsx';
 
 export interface ExpRow { expId: string; title: string; tag: string; status: string; classes: string[]; owner: string; mine: boolean; started: number; submitted: number; pending: number }
 
@@ -33,6 +34,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
   const tpls = useLoad(() => call<{ id: string; title: string; tag: string }[]>('templates'), []);
   const [edit, setEdit] = useState<EditExp | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
+  const [reflect, setReflect] = useState<string | null>(null);
   const act = async (fn: () => Promise<unknown>, msg: string) => {
     try { await fn(); toast(msg); list.reload(); } catch (e) { toast(errMsg(e)); }
   };
@@ -64,6 +66,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
                   <td>
                     <div className="flex flex-wrap gap-1">
                       <Btn small kind="ghost" onClick={() => open(e.expId)}>編輯</Btn>
+                      <Btn small kind="plain" onClick={() => setReflect(e.expId)}>🧠 推論</Btn>
                       {e.status === 'open'
                         ? <Btn small kind="plain" onClick={() => act(() => call('setStatus', { expId: e.expId, status: 'closed' }), '已關閉')}>關閉</Btn>
                         : <Btn small kind="plain" onClick={() => act(() => call('setStatus', { expId: e.expId, status: 'open' }), e.classes.length ? '已開放' : '已開放（還沒指派班級，學生看不到）')}>開放</Btn>}
@@ -78,6 +81,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
         </div>
       )}
       {progress && <Progress expId={progress} onClose={() => setProgress(null)} />}
+      {reflect && <ReflectReport expId={reflect} onClose={() => setReflect(null)} />}
     </Card>
   );
 }

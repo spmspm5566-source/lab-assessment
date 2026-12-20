@@ -28,6 +28,13 @@ let seq = 0;
 /** 假 AI：第 1、3、5… 次批改當作照片看不清楚（測「請重拍」），其他次給個像樣的結果，信心 0.85 */
 let aiCalls = 0;
 function fakeAi(body: any) {
+  const props = body.output_config?.format?.schema?.properties || {};
+  const json = (x: unknown) => ({ model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(x) }], usage: { input_tokens: 800, output_tokens: 150 } });
+  if (props.feedback) return json({ feedback: '（假 AI）你的圖中沙拉油那條線比較陡，推論和數據一致，很好！誤差原因可以再對照一下：你的水在 90 秒那點偏低，可能是讀數時間延遲。' });
+  if (props.items?.items?.properties?.prompt) return json({ items: [
+    { prompt: '（假 AI）從數據可以推論出什麼？', multi: true, options: [{ text: '甘油升溫比水快', exclusive: false }, { text: '水的比熱較大', exclusive: false }, { text: '無法判斷', exclusive: true }] },
+    { prompt: '（假 AI）結果符合預期嗎？', multi: false, options: [{ text: '符合', exclusive: false }, { text: '不符合', exclusive: false }, { text: '無法判斷', exclusive: true }] },
+  ] });
   const text: string = body.messages[0].content.at?.(-1)?.text || '';
   const names = [...text.matchAll(/^\d+\. ([^：\n]+)/gm)].map(m => m[1]);
   if (names.length && ++aiCalls % 2 === 1) {
