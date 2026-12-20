@@ -1,8 +1,9 @@
-// 學生：我的實驗 → 作答（步驟分頁：說明／題目／照片／實驗推論）→ 送出後學習分析
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// 學生：我的實驗 → 作答（步驟分頁：說明／數據紀錄／照片／實驗推論／題目）→ 送出後學習分析
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.ts';
 import { Btn, Card, ErrorBox, Loading, Muted, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
-import { GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
+import { DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
+import type { ChartCfg } from '../charts.tsx';
 
 interface ExpItem { expId: string; title: string; tag: string; description: string; open: boolean; total: number; done: number; state: string; score: number | null }
 
@@ -42,10 +43,11 @@ function MyExps({ onOpen }: { onOpen: (id: string) => void }) {
 interface Round { uploadId: string; round: number; uploadedAt: string; photoCount: number; status: string; aiMode: boolean; result: Grade | null; retake?: { message: string; items: { name: string; comment: string }[] } | null }
 interface PhotoState { rounds: Round[]; canUpload: boolean; replace: boolean; roundsLeft: number; reason: string }
 interface Step {
-  id: string; type: 'info' | 'quiz' | 'photo' | 'reflect'; title: string; content: any;
+  id: string; type: 'info' | 'quiz' | 'photo' | 'reflect' | 'data'; title: string; content: any;
   questions?: { id: string; stem: string; options: string[]; points: number }[];
   photo?: PhotoState;
   reflect?: ReflectState;
+  data?: DataState;
 }
 interface Exp { expId: string; title: string; tag: string; description: string; unlockMode: string; open: boolean; steps: Step[]; doneStepIds: string[]; answers: Record<string, number>; submitted: boolean; result: any }
 
@@ -128,6 +130,8 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
             else setX(v => v && { ...v, doneStepIds: res.doneStepIds, steps: v.steps.map(s => (s.id === st.id ? { ...s, photo: res.photo } : s)) });
           }}
           onNext={() => next(x.doneStepIds)} onSubmit={() => submitAll()} />}
+        {st?.type === 'data' && <DataStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
+          onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
         {st?.type === 'reflect' && <ReflectStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
           onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
       </Card>
@@ -275,6 +279,7 @@ function ReflectStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
   return (
     <>
       <StepTitle no={no} title={st.title} />
+      <RecordView x={x} />
       {st.content.intro && <div className="mb-2 rounded-xl bg-purple-50 p-3">🧠 {st.content.intro}</div>}
       {items.map((it, j) => (
         <div key={it.id} className="my-5">
@@ -313,6 +318,138 @@ function ReflectStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
           : <Btn className="w-full" onClick={finish}>完成推論，前往下一步 ➔</Btn>}
       </>}
     </>
+  );
+}
+
+// ---------------- 數據紀錄 ----------------
+interface DataState { x: number[]; values: (number | null)[][]; deltas?: (number | null)[][] }
+const toNum = (v: string) => (v.trim() === '' || !isFinite(Number(v)) ? null : Number(v));
+const str = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
+const unitOf = (label: string) => /[（(]([^（）()]+)[）)]\s*$/.exec(label || '')?.[1] || '';
+const nameOf = (label: string) => (label || '').replace(/[（(][^（）()]+[）)]\s*$/, '').trim();
+
+/** 數據步驟 → 圖表設定（學生畫面、推論頁共用） */
+function dataCfg(st: Step, d: DataState): ChartCfg {
+  return { xLabel: st.content.xLabel, yLabel: st.content.yLabel, x: d.x, series: st.content.series.map((se: any, k: number) => ({
+    name: se.name, color: se.color, values: d.values[k] || [], ...(st.content.delta ? { deltas: d.deltas?.[k] || [] } : {}) })) };
+}
+
+/**
+ * 數據紀錄：表格（列＝X 軸各點、欄＝資料線；開了變化量就每條線多一欄讓學生自己算「這格 − 第一格」）
+ * ＋即時畫圖；自動暫存；全部填完、變化量算對才能下一步。
+ */
+function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
+  st: Step; no: number; x: Exp; setX: (f: (v: Exp | null) => Exp | null) => void; isLast: boolean; setBusy: (s: string) => void;
+  onNext: (done: string[]) => void; onSubmit: (before: () => Promise<unknown>) => void;
+}) {
+  const { toast } = useUi();
+  const c = st.content, series: { name: string; color: string }[] = c.series, delta = !!c.delta;
+  const init: DataState = st.data || { x: c.x, values: series.map(() => c.x.map(() => null)) };
+  const grid = (g: (number | null)[][] | undefined) => series.map((_, k) => init.x.map((_v, i) => str(g?.[k]?.[i])));
+  const [xs, setXs] = useState<string[]>(init.x.map(str));
+  const [vals, setVals] = useState<string[][]>(grid(init.values));
+  const [dels, setDels] = useState<string[][]>(grid(init.deltas));
+  const [saved, setSaved] = useState('');
+  const timer = useRef(0);
+  const ro = x.submitted;
+  const custom = !!c.allowCustomX && !ro;
+  const state = (a: string[], v: string[][], d: string[][]): DataState => ({ x: a.map(t => toNum(t) ?? NaN), values: v.map(row => row.map(toNum)), deltas: d.map(row => row.map(toNum)) });
+  const args = (a: string[], v: string[][], d: string[][]) => ({ expId: x.expId, stepId: st.id, ...(c.allowCustomX ? { x: a } : {}), values: v, ...(delta ? { deltas: d } : {}) });
+  const keep = (d: DataState) => setX(e => e && { ...e, steps: e.steps.map(s => (s.id === st.id ? { ...s, data: d } : s)) });
+  /** 變化量算錯（這格 − 第一格，誤差 0.05 內算對）；還沒填的不算錯 */
+  const wrong = (k: number, i: number) => {
+    const d = toNum(dels[k]?.[i] ?? ''), v = toNum(vals[k][i]), v0 = toNum(vals[k][0]);
+    return d !== null && v !== null && v0 !== null && Math.abs(d - (v - v0)) > 0.05 + 1e-9;
+  };
+  const change = (a: string[], v: string[][], d: string[][]) => {
+    setXs(a); setVals(v); setDels(d); keep(state(a, v, d));
+    setSaved('儲存中…');
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      // 打到一半（例如只打了「-」）先不存，等打完
+      if ([...a, ...v.flat(), ...(delta ? d.flat() : [])].some(t => t.trim() !== '' && toNum(t) === null)) return setSaved('有格子不是數字，請修正');
+      call('saveData', args(a, v, d)).then(() => setSaved('已自動儲存 ' + new Date().toTimeString().slice(0, 5)), e => setSaved('沒有存到：' + errMsg(e)));
+    }, 1000);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const put = (g: string[][], k: number, i: number, t: string) => g.map((row, kk) => (kk === k ? row.map((o, ii) => (ii === i ? t : o)) : row));
+  const setCell = (k: number, i: number, t: string) => change(xs, put(vals, k, i, t), dels);
+  const setDel = (k: number, i: number, t: string) => change(xs, vals, put(dels, k, i, t));
+  const setXv = (i: number, t: string) => change(xs.map((o, ii) => (ii === i ? t : o)), vals, dels);
+  const addRow = () => change([...xs, ''], vals.map(row => [...row, '']), dels.map(row => [...row, '']));
+  const drop = (g: string[][], i: number) => g.map(row => row.filter((_, ii) => ii !== i));
+  const delRow = (i: number) => (xs.length <= 2 ? toast('至少要 2 個點') : change(xs.filter((_, ii) => ii !== i), drop(vals, i), drop(dels, i)));
+  const wrongCount = delta ? series.reduce((t, _s, k) => t + xs.filter((_x, i) => wrong(k, i)).length, 0) : 0;
+  const finish = async () => {
+    if ([...xs, ...vals.flat(), ...(delta ? dels.flat() : [])].some(t => toNum(t) === null)) return toast('還有格子沒填或不是數字，全部填完才能前往下一步');
+    if (wrongCount) return toast(`「${nameOf(c.deltaLabel)}」有 ${wrongCount} 格算錯了（紅框），請再算一次`);
+    clearTimeout(timer.current);
+    const save = () => call<{ doneStepIds: string[]; data: DataState }>('saveData', { ...args(xs, vals, dels), complete: true });
+    if (isLast) return onSubmit(save);
+    setBusy('儲存中…');
+    try { const r = await save(); setX(v => v && { ...v, doneStepIds: r.doneStepIds }); keep(r.data); onNext(r.doneStepIds); }
+    catch (e) { toast(errMsg(e)); } finally { setBusy(''); }
+  };
+  const cell = 'h-11 w-full min-w-[4.5rem] rounded-lg border border-slate-300 bg-white px-2 text-center text-base disabled:bg-slate-50';
+  const bad = (t: string) => t.trim() !== '' && toNum(t) === null;
+  const dn = nameOf(c.deltaLabel) || c.deltaLabel, x0 = (xs[0] || '') + (unitOf(c.xLabel) ? ' ' + unitOf(c.xLabel) : '');
+  return (
+    <>
+      <StepTitle no={no} title={st.title} />
+      {c.intro && <div className="mb-3 rounded-xl bg-sky-50 p-3">📊 {c.intro}</div>}
+      {delta && <p className="mb-2 text-center text-sm text-muted">🧮 {dn}＝這一格的{nameOf(c.yLabel) || '數值'} − 第一格（{x0}）的{nameOf(c.yLabel) || '數值'}；第一格填 0</p>}
+      <div className="overflow-x-auto">
+        <table className="mx-auto border-separate border-spacing-1">
+          <thead>
+            <tr>
+              <th rowSpan={delta ? 2 : 1} className="px-2 text-sm font-medium text-muted">{c.xLabel || 'X'}</th>
+              {series.map((se, k) => <th key={k} colSpan={delta ? 2 : 1} className="px-2 text-sm font-bold" style={{ color: se.color }}>{se.name}{!delta && c.yLabel ? <span className="block text-xs font-normal text-muted">{c.yLabel}</span> : null}</th>)}
+              {custom && <th rowSpan={delta ? 2 : 1} />}
+            </tr>
+            {delta && <tr>{series.map((_se, k) => <Fragment key={k}><th className="px-1 text-xs font-normal text-muted">{c.yLabel || '數值'}</th><th className="px-1 text-xs font-normal text-muted">{c.deltaLabel}</th></Fragment>)}</tr>}
+          </thead>
+          <tbody>
+            {xs.map((xv, i) => (
+              <tr key={i}>
+                <td>{custom ? <input className={cx(cell, bad(xv) && 'border-red-400 bg-red-50')} inputMode="decimal" value={xv} aria-label={`${c.xLabel} 第 ${i + 1} 列`} onChange={e => setXv(i, e.target.value)} />
+                  : <div className="px-2 text-center font-medium">{xv}</div>}</td>
+                {series.map((se, k) => (
+                  <Fragment key={k}>
+                    <td><input className={cx(cell, bad(vals[k][i]) && 'border-red-400 bg-red-50')} inputMode="decimal" disabled={ro}
+                      value={vals[k][i]} aria-label={`${se.name} ${xv}`} onChange={e => setCell(k, i, e.target.value)} /></td>
+                    {delta && <td><input className={cx(cell, 'bg-amber-50/60', (bad(dels[k][i]) || wrong(k, i)) && '!border-2 !border-red-500 !bg-red-50')} inputMode="decimal" disabled={ro}
+                      value={dels[k][i]} aria-label={`${se.name} ${xv} ${dn}`} onChange={e => setDel(k, i, e.target.value)} /></td>}
+                  </Fragment>
+                ))}
+                {custom && <td><Btn small kind="plain" aria-label="刪除這一列" onClick={() => delRow(i)}>✕</Btn></td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {wrongCount > 0 && <p className="mt-1 text-center text-red-700">紅框的{dn}好像算錯了，再算一次：這格 − 第一格</p>}
+      {custom && xs.length < 30 && <div className="mt-1 text-center"><Btn small kind="plain" onClick={addRow}>＋ 加一列</Btn></div>}
+      <DataCharts cfg={dataCfg(st, state(xs, vals, dels))} deltaLabel={delta ? c.deltaLabel : ''} />
+      {!ro && <>
+        <p className="mb-2 h-5 text-sm text-muted">{saved}</p>
+        {isLast ? <Btn className="w-full bg-ok" onClick={finish}>確認送出全部作答並查看分析 ✅</Btn>
+          : <Btn className="w-full" onClick={finish}>數據填好了，前往下一步 ➔</Btn>}
+      </>}
+    </>
+  );
+}
+
+/** 推論頁上方：學生自己的折線圖、趨勢圖與最近一次上傳的紀錄頁照片 */
+function RecordView({ x }: { x: Exp }) {
+  const data = x.steps.filter(s => s.type === 'data' && s.data && s.data.values.some(r => r.some(v => v !== null)));
+  const photos = x.steps.filter(s => s.type === 'photo').map(s => s.photo?.rounds.at(-1)).filter((r): r is Round => !!r);
+  if (!data.length && !photos.length) return null;
+  return (
+    <details open className="mb-4 rounded-xl border border-line bg-slate-50/60 p-3">
+      <summary className="cursor-pointer font-bold">📊 我的數據與紀錄頁（看著它們回答）</summary>
+      {data.map(s => <DataCharts key={s.id} cfg={dataCfg(s, s.data!)} deltaLabel={s.content.delta ? s.content.deltaLabel : ''} />)}
+      {photos.map(r => <div key={r.uploadId} className="mt-2"><div className="mb-1 text-sm font-bold text-muted">📷 紀錄頁照片（第 {r.round} 次上傳）</div><LatestPhotos uploadId={r.uploadId} at={r.uploadedAt} /></div>)}
+    </details>
   );
 }
 

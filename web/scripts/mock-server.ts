@@ -70,12 +70,12 @@ export function init() {
     };
     const ai = { hasKey: true, hasGemini: true, async create(body: unknown) { await new Promise(r => setTimeout(r, 800)); return fakeAi(body); } };
     ctx = () => ({ db, now: Date.now(), relay, ai });
-    // 預先建一個開放給 810 的「實驗 5-1」，加一個 AI 批改的照片步驟
+    // 預先建一個開放給 810 的「實驗 5-1」（範本：注意事項→數據紀錄→拍照（AI 批改）→推論→題目）
     const T = 'teacher@' + DOMAIN;
     const id = await call(T, 'fromTemplate', { id: 'heat51' });
     const e = await call(T, 'getExpT', { expId: id });
-    const rubric = await call(T, 'defaultRubric');
-    e.steps.push({ type: 'photo', title: '拍照上傳紀錄頁', content: { prompt: '請把整張紀錄頁直拍，字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'ai', strictness: 'normal', referenceData: '水 0,2.5,5,7.5,10,12.5℃；沙拉油 0,5,10,15,20,25℃', rubric } });
+    const ph = e.steps.find((s: any) => s.type === 'photo');
+    ph.content.referenceData = '水 25,27.5,30,32.5,35,37.5℃；沙拉油 25,30,35,40,45,50℃';
     await call(T, 'saveExp', { exp: { ...e, classes: ['810'], status: 'open' } });
     console.log('[mock] 假資料已就緒');
   })());

@@ -1,4 +1,4 @@
-// 實驗評量共用：型別、折線圖、批改結果、AI 建議框、照片檢視、標籤
+// 實驗評量共用：型別、圖表（charts.tsx）、批改結果、AI 建議框、照片檢視、標籤
 import { useEffect, useState, type ReactNode } from 'react';
 import { cx, errMsg, Modal, Btn, Loading } from './ui.tsx';
 
@@ -25,47 +25,8 @@ export const RES_COLOR: Record<string, string> = { 正確: 'green', 需修正: '
 export const StatusTag = ({ s }: { s: string }) => s === 'open' ? <Tag color="green">開放中</Tag> : s === 'closed' ? <Tag color="red">已關閉</Tag> : <Tag>草稿</Tag>;
 export const GradeTag = ({ s }: { s: string }) => s === 'pending' ? <Tag color="yellow">待批改</Tag> : s === 'draft' ? <Tag color="blue">已批改・未發佈</Tag> : <Tag color="green">已發佈</Tag>;
 
-// ---------- 折線圖（SVG） ----------
-function niceMax(v: number) {
-  if (!(v > 0)) return 1;
-  const p = Math.pow(10, Math.floor(Math.log10(v)));
-  for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
-  return 10 * p;
-}
-const r2 = (v: number) => Math.round(v * 100) / 100;
-
-export function LineChart({ cfg }: { cfg: Chart | null | undefined }) {
-  if (!cfg || !cfg.x?.length) return null;
-  const W = 540, H = 340, L = 56, R = 20, T = cfg.title ? 40 : 20, B = 52;
-  const xs = cfg.x.map(Number), xmin = Math.min(...xs), xmax = Math.max(...xs);
-  const all = (cfg.series || []).flatMap(s => s.values.map(Number)).filter(v => !isNaN(v));
-  const ymax = niceMax(Math.max(0, ...all)), ymin = Math.min(0, ...all);
-  const px = (x: number) => L + (xmax === xmin ? 0 : (x - xmin) / (xmax - xmin)) * (W - L - R);
-  const py = (y: number) => H - B - (y - ymin) / (ymax - ymin || 1) * (H - T - B);
-  const xt = xs.length <= 13 ? xs : Array.from({ length: 7 }, (_, i) => xmin + (xmax - xmin) * i / 6);
-  return (
-    <div className="my-3 overflow-x-auto rounded-xl border border-line bg-white p-2">
-      <svg viewBox={`0 0 ${W} ${H}`} className="mx-auto block w-full max-w-[540px]" role="img" aria-label={cfg.title || '折線圖'}>
-        {Array.from({ length: 6 }, (_, i) => { const v = ymin + (ymax - ymin) * i / 5, y = py(v); return <g key={'y' + i}><line x1={L} x2={W - R} y1={y} y2={y} stroke="#e2e8f0" /><text x={L - 8} y={y + 4} textAnchor="end" fontSize="12" fill="#64748b">{r2(v)}</text></g>; })}
-        {xt.map((v, i) => { const x = px(v); return <g key={'x' + i}><line x1={x} x2={x} y1={T} y2={H - B} stroke="#f1f5f9" /><text x={x} y={H - B + 18} textAnchor="middle" fontSize="12" fill="#64748b">{r2(v)}</text></g>; })}
-        <line x1={L} x2={W - R} y1={H - B} y2={H - B} stroke="#334155" /><line x1={L} x2={L} y1={T} y2={H - B} stroke="#334155" />
-        {(cfg.series || []).map((s, k) => {
-          const color = s.color || ['#2563eb', '#dc2626', '#059669', '#d97706'][k % 4];
-          const pts = xs.map((x, i) => [px(x), py(Number(s.values[i]))]).filter(p => !isNaN(p[1]));
-          const last = pts[pts.length - 1];
-          return <g key={'s' + k}>
-            <polyline fill="none" stroke={color} strokeWidth="2.5" points={pts.map(p => p.join(',')).join(' ')} />
-            {pts.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r="3.5" fill={color} />)}
-            {last && <text x={Math.min(last[0], W - R - 4)} y={last[1] - 9} textAnchor="end" fontSize="13" fontWeight="700" fill={color}>{s.name}</text>}
-          </g>;
-        })}
-        {cfg.title && <text x={W / 2} y="22" textAnchor="middle" fontSize="15" fontWeight="700" fill="#0f172a">{cfg.title}</text>}
-        <text x={(L + W - R) / 2} y={H - 10} textAnchor="middle" fontSize="13" fill="#334155">{cfg.xLabel}</text>
-        <text transform={`translate(16,${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fontSize="13" fill="#334155">{cfg.yLabel}</text>
-      </svg>
-    </div>
-  );
-}
+// ---------- 折線圖：見 charts.tsx ----------
+export { LineChart, DataCharts } from './charts.tsx';
 
 // ---------- 批改結果 ----------
 export function GradeBox({ g }: { g: Grade | null | undefined }) {

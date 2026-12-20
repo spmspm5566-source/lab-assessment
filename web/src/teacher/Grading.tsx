@@ -1,8 +1,9 @@
 // 照片批改：清單（依實驗／班級／狀態）→ 批改畫面（照片旋轉放大、規準按鈕、評語、AI 建議、鍵盤 1/2/3＋Enter）
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { call, loadPhotos } from '../api.ts';
 import { Btn, Card, ErrorBox, Input, Loading, Muted, Select, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
-import { AiBox, GradeBox, GradeTag, PhotoStrip, RES_COLOR, Tag, type AiResult, type Grade } from '../lab.tsx';
+import { AiBox, DataCharts, GradeBox, GradeTag, PhotoStrip, RES_COLOR, Tag, type AiResult, type Grade } from '../lab.tsx';
+import type { ChartCfg } from '../charts.tsx';
 import type { ExpRow } from './Teacher.tsx';
 
 interface Row {
@@ -13,7 +14,7 @@ interface Detail {
   uploadId: string; round: number; uploadedAt: string; gradeStatus: string; expTitle: string; stepTitle: string; prompt: string;
   student: { cls: string; seat: string; name: string }; rubric: { name: string; check: string; points: number }[]; resultOptions: string[];
   gradingMode: string; result: Grade | null; ai: AiResult | null; previous: { round: number; result: Grade | null }[];
-  fileIds: string[]; photos: { relayUrl: string; ticket: string; count: number };
+  fileIds: string[]; data?: (ChartCfg & { title: string; deltaLabel?: string })[]; photos: { relayUrl: string; ticket: string; count: number };
 }
 
 export function Grading({ initialExp }: { initialExp: string }) {
@@ -158,7 +159,16 @@ function Grader({ uploadId, rows, onClose, onNext }: { uploadId: string; rows: R
       </div>
       <Muted className="mb-3">{d.expTitle}／{d.stepTitle}｜上傳 {fmtTime(d.uploadedAt)}{idx >= 0 && `｜清單第 ${idx + 1} / ${rows.length} 筆`}</Muted>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <Card className="mb-0">{loadImgs && <PhotoStrip load={loadImgs} big />}</Card>
+        <Card className="mb-0">
+          {loadImgs && <PhotoStrip load={loadImgs} big />}
+          {(d.data || []).map((c, k) => (
+            <details key={k} open className="mt-3 rounded-xl bg-slate-50 p-2">
+              <summary className="cursor-pointer font-bold">📊 學生在系統輸入的數據（{c.title}）— 對照手繪圖</summary>
+              <DataTable cfg={c} deltaLabel={c.deltaLabel} />
+              <DataCharts cfg={{ ...c, title: '' }} deltaLabel={c.deltaLabel} />
+            </details>
+          ))}
+        </Card>
         <Card className="mb-0">
           {d.prompt && <Muted>拍照提示：{d.prompt}</Muted>}
           <AiBox ai={d.ai} />
@@ -188,12 +198,29 @@ function Grader({ uploadId, rows, onClose, onNext }: { uploadId: string; rows: R
           <div className="flex flex-wrap gap-2">
             <Btn kind="plain" disabled={!!busy} onClick={() => save(false, false)}>💾 存草稿</Btn>
             <Btn kind="ghost" disabled={!!busy} onClick={() => save(true, false)}>📤 發佈</Btn>
-            <Btn className="bg-ok" disabled={!!busy} onClick={() => save(true, true)}>📤 發佈並下一位 ➔</Btn>
+            <Btn className="bg-ok" disabled={!!busy} onClick={() => save(true, true)}>📤 發佈，批改下一份 ➔</Btn>
           </div>
-          <Muted className="mt-2">鍵盤：<b>1／2／3</b> 選目前項目的結果（自動跳下一項），<b>Enter</b> 發佈並下一位。</Muted>
+          <Muted className="mt-2">鍵盤：<b>1／2／3</b> 選目前項目的結果（自動跳下一項），<b>Enter</b> 發佈並批改下一份。</Muted>
           {busy && <p className="mt-2 text-brand">{busy}</p>}
         </Card>
       </div>
+    </div>
+  );
+}
+
+/** 學生數據小表格（老師批改時對照手繪圖） */
+function DataTable({ cfg, deltaLabel }: { cfg: ChartCfg; deltaLabel?: string }) {
+  return (
+    <div className="mt-2 overflow-x-auto">
+      <table className="text-sm">
+        <thead><tr><th className="border border-line bg-white px-2 py-1">{cfg.xLabel || 'X'}</th>{cfg.x.map((v, i) => <th key={i} className="border border-line bg-white px-2 py-1">{v}</th>)}</tr></thead>
+        <tbody>{cfg.series.map((s, k) => (
+          <Fragment key={k}>
+            <tr><td className="border border-line px-2 py-1 font-bold" style={{ color: s.color }}>{s.name}</td>{cfg.x.map((_, i) => <td key={i} className="border border-line px-2 py-1 text-center">{s.values[i] ?? '—'}</td>)}</tr>
+            {deltaLabel && <tr><td className="border border-line px-2 py-1 text-xs" style={{ color: s.color }}>{s.name} {deltaLabel}</td>{cfg.x.map((_, i) => <td key={i} className="border border-line bg-amber-50/60 px-2 py-1 text-center">{s.deltas?.[i] ?? '—'}</td>)}</tr>}
+          </Fragment>
+        ))}</tbody>
+      </table>
     </div>
   );
 }

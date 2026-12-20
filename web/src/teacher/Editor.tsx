@@ -1,9 +1,10 @@
-// 實驗編輯器：基本資料、開放時段、指派班級、步驟（說明頁／題目頁＋參考圖／照片上傳＋評分規準＋AI 試批／實驗推論＋選項）
-import { useState } from 'react';
+// 實驗編輯器：基本資料、開放時段、指派班級、步驟（說明頁／數據紀錄／題目頁＋參考圖／照片上傳＋評分規準＋AI 試批／實驗推論＋選項）
+import { useEffect, useId, useState } from 'react';
 import { call, compressImage } from '../api.ts';
 import { Btn, Card, Input, Muted, Select, cx, errMsg, useLoad, useUi } from '../ui.tsx';
 import { AiBox, GradeBox, LETTERS, LineChart, MODE_TEXT, STRICT_TEXT, type AiResult } from '../lab.tsx';
 import { blankQuestion } from './Teacher.tsx';
+import { PALETTE } from '../charts.tsx';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface EditExp {
@@ -11,7 +12,7 @@ export interface EditExp {
   classes: string[]; config: any; steps: any[]; hasAttempts?: boolean;
 }
 
-const STEP_NAME: Record<string, string> = { info: '📄 說明頁', quiz: '📝 題目頁', photo: '📷 照片上傳', reflect: '🧠 實驗推論' };
+const STEP_NAME: Record<string, string> = { info: '📄 說明頁', data: '📊 數據紀錄', quiz: '📝 題目頁', photo: '📷 照片上傳', reflect: '🧠 實驗推論' };
 const blankRubric = () => ({ name: '', check: '', points: 1 });
 const blankPhoto = () => ({ type: 'photo', title: '拍照上傳紀錄', content: { prompt: '請把整張紀錄頁直拍，字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'manual', strictness: 'normal', referenceData: '', rubric: [blankRubric()] } });
 const ex = (text: string) => ({ text, exclusive: true });
@@ -24,8 +25,13 @@ const blankReflect = () => ({ type: 'reflect', title: '實驗推論', content: {
     { prompt: '如果有誤差，可能是哪裡造成的？', multi: true, options: [op('變因：控制變因沒有保持相同'), op('變因：測量工具不準確'), op('操作：讀刻度時沒有平視，或讀錯刻度'), op('操作：計時不準'), op('操作：記錄時寫錯數字'), ex('無明顯誤差'), ex('無法判斷')] },
     { prompt: '如果再做一次，要怎麼改進？', multi: true, options: [op('控制好變因再做一次'), op('分工合作，計時與讀數分開'), op('重複做幾次，取平均值'), ex('無'), ex('無法判斷')] },
   ] } });
-const blankChart = () => ({ title: '', xLabel: '', yLabel: '', x: [], series: [{ name: '', values: [], color: '#2563eb' }] });
-const parseNums = (s: string) => String(s || '').split(/[,，、\s]+/).filter(x => x !== '').map(Number);
+const blankChart = () => ({ title: '', xLabel: '', yLabel: '', x: [0, 1, 2, 3, 4], series: [{ name: '', values: [null, null, null, null, null], color: PALETTE[0] }] });
+const blankData = () => ({ type: 'data', title: '數據紀錄', content: { delta: false, deltaLabel: '',
+  intro: '把實驗量到的數據填進表格，下方會馬上畫出折線圖和趨勢圖。每一格都填完才能前往下一步。',
+  xLabel: '時間（秒）', yLabel: '溫度（℃）', x: [0, 30, 60, 90, 120, 150], series: [{ name: '', color: PALETTE[0] }], allowCustomX: false } });
+/** 常用軸名稱（下拉選，也可以自己打） */
+const AXIS_NAMES = ['時間（秒）', '時間（分鐘）', '加熱時間（秒）', '加熱時間（分鐘）', '溫度（℃）', '上升溫度（℃）', '質量（g）', '體積（mL）', '長度（cm）',
+  '伸長量（cm）', '距離（m）', '速率（m/s）', '拉力（gw）', '電壓（V）', '電流（A）', '濃度（%）', '高度（cm）', '次數（次）'];
 const label = 'mb-1 mt-3 block text-sm font-medium text-muted';
 const area = 'w-full rounded-xl border border-slate-300 bg-white px-3 py-2';
 
@@ -49,14 +55,17 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
   const move = (i: number, d: number) => setE(v => { const s = [...v.steps]; s.splice(i + d, 0, s.splice(i, 1)[0]); return { ...v, steps: s }; });
   const addStep = (type: string) => setE(v => {
     const n = v.steps.filter(s => s.type === type).length + 1;
-    const st = type === 'info' ? { type: 'info', title: '說明', content: { text: '' } } : type === 'photo' ? blankPhoto() : type === 'reflect' ? blankReflect()
+    const st = type === 'info' ? { type: 'info', title: '說明', content: { text: '' } } : type === 'photo' ? blankPhoto() : type === 'reflect' ? blankReflect() : type === 'data' ? blankData()
       : { type: 'quiz', title: `題目（第 ${n} 頁）`, content: { intro: '', chart: null }, questions: [blankQuestion()] };
     return { ...v, steps: [...v.steps, st] };
   });
   const save = async () => {
+    const num = (v: unknown) => typeof v === 'number' && isFinite(v);
     for (const st of e.steps) {
       const ch = st.content?.chart;
-      if (ch && (ch.x.some(isNaN) || ch.series.some((s: any) => s.values.some(isNaN)))) return toast(`「${st.title}」的參考圖有不是數字的值`);
+      if (ch && (!ch.x.every(num) || ch.series.some((s: any) => ch.x.some((_: unknown, i: number) => !num(s.values[i]))))) return toast(`「${st.title}」的參考圖還有空格或不是數字的值`);
+      if (st.type === 'data' && !st.content.x.every(num)) return toast(`「${st.title}」的 X 軸還有空格`);
+      if (st.type === 'data' && st.content.series.some((s: any) => !s.name.trim())) return toast(`「${st.title}」有資料線沒寫名稱`);
     }
     setSaving(true);
     try { await call('saveExp', { exp: e }); toast('實驗已儲存'); onClose(true); } catch (x) { toast(errMsg(x)); } finally { setSaving(false); }
@@ -106,7 +115,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
       </Card>
 
       {e.steps.map((st, i) => (
-        <Card key={st.id || 'new' + i} className={cx('border-l-4', st.type === 'info' ? 'border-amber-400' : st.type === 'quiz' ? 'border-blue-400' : st.type === 'reflect' ? 'border-purple-400' : 'border-green-500')}
+        <Card key={st.id || 'new' + i} className={cx('border-l-4', st.type === 'info' ? 'border-amber-400' : st.type === 'quiz' ? 'border-blue-400' : st.type === 'reflect' ? 'border-purple-400' : st.type === 'data' ? 'border-sky-400' : 'border-green-500')}
           title={`步驟 ${i}｜${STEP_NAME[st.type]}`}
           right={<div className="flex gap-1">
             <Btn small kind="plain" disabled={i === 0} onClick={() => move(i, -1)}>↑</Btn>
@@ -120,11 +129,13 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
           </>}
           {st.type === 'quiz' && <QuizEditor st={st} i={i} setStep={f => setStep(i, f)} />}
           {st.type === 'photo' && <PhotoEditor st={st} setStep={f => setStep(i, f)} />}
+          {st.type === 'data' && <DataEditor st={st} setStep={f => setStep(i, f)} />}
           {st.type === 'reflect' && <ReflectEditor st={st} exp={e} setStep={f => setStep(i, f)} />}
         </Card>
       ))}
       <div className="flex flex-wrap gap-2">
         <Btn kind="ghost" onClick={() => addStep('info')}>＋ 說明頁</Btn>
+        <Btn kind="ghost" onClick={() => addStep('data')}>＋ 數據紀錄</Btn>
         <Btn kind="ghost" onClick={() => addStep('quiz')}>＋ 題目頁</Btn>
         <Btn kind="ghost" onClick={() => addStep('photo')}>＋ 照片上傳</Btn>
         <Btn kind="ghost" onClick={() => addStep('reflect')}>＋ 實驗推論</Btn>
@@ -145,23 +156,9 @@ function QuizEditor({ st, i, setStep }: { st: any; i: number; setStep: (f: (s: a
     <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={!!ch} onChange={x => setStep(s => ({ ...s, content: { ...s.content, chart: x.target.checked ? blankChart() : null } }))} /> 附參考圖（折線圖）</label>
     {ch && (
       <div className="mt-2 rounded-xl bg-slate-50 p-3">
-        <div className="grid gap-x-3 sm:grid-cols-2">
-          <div><label className={label}>圖標題</label><Input value={ch.title} onChange={x => setCh(c => { c.title = x.target.value; })} /></div>
-          <div><label className={label}>X 軸數值（逗號分隔）</label><NumsInput value={ch.x} onChange={v => setCh(c => { c.x = v; })} placeholder="0, 0.5, 1, 1.5, 2" /></div>
-          <div><label className={label}>X 軸名稱</label><Input value={ch.xLabel} onChange={x => setCh(c => { c.xLabel = x.target.value; })} placeholder="加熱時間（分鐘）" /></div>
-          <div><label className={label}>Y 軸名稱</label><Input value={ch.yLabel} onChange={x => setCh(c => { c.yLabel = x.target.value; })} placeholder="上升溫度（℃）" /></div>
-        </div>
-        <label className={label}>資料線（名稱／數值個數要和 X 軸一樣／顏色）</label>
-        {ch.series.map((se: any, k: number) => (
-          <div key={k} className="mb-2 flex min-w-0 gap-2">
-            <Input className="shrink-0" style={{ width: "7rem" }} value={se.name} placeholder="名稱" onChange={x => setCh(c => { c.series[k].name = x.target.value; })} />
-            <NumsInput value={se.values} onChange={v => setCh(c => { c.series[k].values = v; })} placeholder="0, 5, 10, 15, 20" />
-            <input type="color" className="h-11 w-12 shrink-0 rounded" value={se.color || '#2563eb'} onChange={x => setCh(c => { c.series[k].color = x.target.value; })} />
-            <Btn small kind="danger" onClick={() => setCh(c => { c.series.splice(k, 1); })}>✕</Btn>
-          </div>
-        ))}
-        <Btn small kind="plain" onClick={() => setCh(c => { c.series.push({ name: '', values: [], color: '#dc2626' }); })}>＋ 資料線</Btn>
-        {ch.x.length ? <LineChart cfg={ch} /> : <Muted className="mt-2">填好 X 軸數值後會顯示預覽</Muted>}
+        <label className={label}>圖標題</label><Input value={ch.title} onChange={x => setCh(c => { c.title = x.target.value; })} placeholder="加熱時間與上升溫度" />
+        <ChartEditor cfg={ch} setCfg={setCh} withValues />
+        {ch.x.length ? <LineChart cfg={ch} /> : null}
       </div>
     )}
     {st.questions.map((q: any, j: number) => (
@@ -231,10 +228,97 @@ function ReflectEditor({ st, exp, setStep }: { st: any; exp: EditExp; setStep: (
   </>;
 }
 
-/** 數字清單輸入：打字時保留原文字，離開欄位才整理成數字 */
-function NumsInput({ value, onChange, placeholder }: { value: number[]; onChange: (v: number[]) => void; placeholder?: string }) {
-  const [text, setText] = useState((value || []).join(', '));
-  return <Input className="min-w-0 flex-1" value={text} placeholder={placeholder} onChange={x => { setText(x.target.value); onChange(parseNums(x.target.value)); }} onBlur={() => setText((value || []).join(', '))} />;
+/** 數字格：打字時保留原文字（可打「2.」「-」），空白＝null */
+function NumCell({ value, onChange, className, ariaLabel }: { value: number | null | undefined; onChange: (v: number | null) => void; className?: string; ariaLabel?: string }) {
+  const show = (v: number | null | undefined) => (typeof v === 'number' && isFinite(v) ? String(v) : '');
+  const [text, setText] = useState(show(value));
+  // 外部改了值（產生 X 軸、互換、刪欄）就跟著更新
+  useEffect(() => { setText(t => (t.trim() !== '' && Number(t) === value) || (t.trim() === '' && (value === null || value === undefined)) ? t : show(value)); }, [value]);
+  const bad = text.trim() !== '' && !isFinite(Number(text));
+  return <input inputMode="decimal" aria-label={ariaLabel} value={text}
+    className={cx('h-10 w-[4.5rem] rounded-lg border bg-white px-1 text-center', bad ? 'border-red-400 bg-red-50' : 'border-slate-300', className)}
+    onChange={x => { const t = x.target.value; setText(t); onChange(t.trim() === '' || !isFinite(Number(t)) ? null : Number(t)); }} />;
+}
+
+/**
+ * 圖表設定（題目頁參考圖、數據紀錄共用）：軸名稱（常用下拉＋自訂、X／Y 互換）、X 軸快速產生、
+ * 資料線對應表格（列＝資料線、欄＝X 軸各點；withValues＝老師自己填數值，否則只設名稱與顏色、由學生填）。
+ */
+function ChartEditor({ cfg, setCfg, withValues }: { cfg: any; setCfg: (f: (c: any) => void) => void; withValues: boolean }) {
+  const listId = useId();
+  const [gen, setGen] = useState({ start: '0', step: '30', count: '6' });
+  const n = cfg.x.length;
+  const resize = (c: any, len: number) => { if (withValues) c.series.forEach((s: any) => { s.values = Array.from({ length: len }, (_, i) => s.values[i] ?? null); }); };
+  const generate = () => {
+    const a = Number(gen.start), d = Number(gen.step), k = Math.round(Number(gen.count));
+    if (![a, d].every(isFinite) || !(k >= 2 && k <= 30)) return;
+    setCfg(c => { c.x = Array.from({ length: k }, (_, i) => Math.round((a + d * i) * 1e6) / 1e6); resize(c, k); });
+  };
+  const th = 'px-1 text-xs font-medium text-muted';
+  return <>
+    <datalist id={listId}>{AXIS_NAMES.map(a => <option key={a} value={a} />)}</datalist>
+    <div className="mt-2 grid items-end gap-2 sm:grid-cols-[1fr_auto_1fr]">
+      <div><label className={label}>X 軸名稱（單位寫在括號裡）</label><Input list={listId} value={cfg.xLabel} placeholder="點一下選常用名稱，或自己打" onChange={x => setCfg(c => { c.xLabel = x.target.value; })} /></div>
+      <Btn small kind="plain" className="mb-1" title="X、Y 軸名稱互換" onClick={() => setCfg(c => { [c.xLabel, c.yLabel] = [c.yLabel, c.xLabel]; })}>⇄ 互換</Btn>
+      <div><label className={label}>Y 軸名稱（單位寫在括號裡）</label><Input list={listId} value={cfg.yLabel} placeholder="點一下選常用名稱，或自己打" onChange={x => setCfg(c => { c.yLabel = x.target.value; })} /></div>
+    </div>
+    <div className="mt-3 flex flex-wrap items-end gap-2 rounded-xl bg-white p-2">
+      <span className="self-center text-sm font-medium text-muted">X 軸快速產生：</span>
+      {([['start', '起點'], ['step', '間隔'], ['count', '個數']] as const).map(([k, l]) => (
+        <label key={k} className="flex items-center gap-1 text-sm">{l}<input inputMode="decimal" className="h-10 w-16 rounded-lg border border-slate-300 px-1 text-center" value={gen[k]} onChange={x => setGen(g => ({ ...g, [k]: x.target.value }))} /></label>
+      ))}
+      <Btn small kind="ghost" onClick={generate}>產生</Btn>
+      <span className="self-center text-xs text-muted">例：起點 0、間隔 30、個數 6 → 0, 30, 60, 90, 120, 150</span>
+    </div>
+    <label className={label}>資料線{withValues ? '（每一格填數值）' : '（學生在表格填數值；這裡只設名稱與顏色）'}</label>
+    <div className="overflow-x-auto rounded-xl bg-white p-1">
+      <table className="border-separate border-spacing-1">
+        <thead>
+          <tr>
+            <th className={th}>名稱（圖例）</th><th className={th}>顏色</th>
+            {cfg.x.map((v: number, i: number) => <th key={i}><NumCell value={v} ariaLabel={`X 第 ${i + 1} 個`} className="font-bold" onChange={nv => setCfg(c => { c.x[i] = nv; })} /></th>)}
+            <th className="whitespace-nowrap text-left">
+              <Btn small kind="plain" disabled={n >= 30} title="多一個 X 點" onClick={() => setCfg(c => { const last = c.x[n - 1], prev = c.x[n - 2]; c.x.push(typeof last === 'number' && typeof prev === 'number' ? last + (last - prev) : null); resize(c, n + 1); })}>＋</Btn>
+              <Btn small kind="plain" disabled={n <= 2} title="少一個 X 點" onClick={() => setCfg(c => { c.x.pop(); resize(c, n - 1); })}>－</Btn>
+            </th>
+          </tr>
+          <tr><td colSpan={2} className={th}>↑ X 軸各點（{cfg.xLabel || 'X'}）</td></tr>
+        </thead>
+        <tbody>
+          {cfg.series.map((se: any, k: number) => (
+            <tr key={k}>
+              <td><Input className="!min-h-10 w-28" value={se.name} placeholder={'第 ' + (k + 1) + ' 條'} onChange={x => setCfg(c => { c.series[k].name = x.target.value; })} /></td>
+              <td><input type="color" className="h-10 w-11 rounded" value={se.color || PALETTE[k % PALETTE.length]} onChange={x => setCfg(c => { c.series[k].color = x.target.value; })} /></td>
+              {withValues ? cfg.x.map((_: unknown, i: number) => <td key={i}><NumCell value={se.values[i]} ariaLabel={`${se.name} 第 ${i + 1} 格`} onChange={nv => setCfg(c => { c.series[k].values[i] = nv; })} /></td>)
+                : <td colSpan={n} className="px-2 text-sm text-muted">學生填</td>}
+              <td><Btn small kind="danger" disabled={cfg.series.length <= 1} onClick={() => setCfg(c => { c.series.splice(k, 1); })}>✕</Btn></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    {cfg.series.length < 6 && <Btn small kind="plain" className="mt-2" onClick={() => setCfg(c => { const len = c.series.length; c.series.push({ name: '', color: PALETTE[len % PALETTE.length], ...(withValues ? { values: c.x.map(() => null) } : {}) }); })}>＋ 資料線</Btn>}
+  </>;
+}
+
+/** 數據紀錄：說明、軸與 X 點、資料線名稱；學生是否可自己增減時間點 */
+function DataEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) => void }) {
+  const c = st.content;
+  const setC = (f: (c: any) => void) => setStep(s => { f(s.content); return s; });
+  return <>
+    <label className={label}>頁首說明（顯示給學生）</label>
+    <textarea className={area} rows={2} value={c.intro} onChange={x => setC(cc => { cc.intro = x.target.value; })} />
+    <Muted className="mt-1">不計分。學生在表格填數字，會即時畫出折線圖（左）與趨勢圖（右，最適合直線＋斜率，離線特別遠的點畫紅圈）；每一格都填完才算完成。AI 批改照片、回饋推論時會讀這份數據，推論頁上方也會顯示這兩張圖。</Muted>
+    <div className="mt-2 rounded-xl bg-slate-50 p-3"><ChartEditor cfg={c} setCfg={setC} withValues={false} /></div>
+    <div className="mt-3 rounded-xl bg-amber-50/60 p-3">
+      <label className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={!!c.delta} onChange={x => setC(cc => { cc.delta = x.target.checked; if (x.target.checked && !cc.deltaLabel) cc.deltaLabel = '上升溫度（℃）'; })} /> 讓學生計算變化量（每條線多一欄：這格 − 第一格，例如上升溫度）</label>
+      {c.delta && <div className="mt-2 max-w-sm"><label className={label}>變化量名稱（單位寫在括號裡）</label>
+        <Input list="delta-names" value={c.deltaLabel || ''} onChange={x => setC(cc => { cc.deltaLabel = x.target.value; })} />
+        <datalist id="delta-names">{['上升溫度（℃）', '溫度變化（℃）', '伸長量（cm）', '增加的質量（g）', '增加的體積（mL）', '移動距離（cm）'].map(v => <option key={v} value={v} />)}</datalist></div>}
+      <Muted className="mt-1">開啟後：學生自己算、填這一欄，算錯的格子會標紅框，全部算對才能下一步；圖會變成三張（原始數據折線圖、變化量折線圖、變化量趨勢圖）。</Muted>
+    </div>
+    <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={!!c.allowCustomX} onChange={x => setC(cc => { cc.allowCustomX = x.target.checked; })} /> 允許學生自己增減、修改 X 軸的點（例如實驗多量了幾次）</label>
+  </>;
 }
 
 function PhotoEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) => void }) {
