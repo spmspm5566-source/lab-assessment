@@ -308,7 +308,7 @@ function DataEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) =>
   return <>
     <label className={label}>頁首說明（顯示給學生）</label>
     <textarea className={area} rows={2} value={c.intro} onChange={x => setC(cc => { cc.intro = x.target.value; })} />
-    <Muted className="mt-1">不計分。學生在表格填數字，會即時畫出折線圖（左）與趨勢圖（右，最適合直線＋斜率，離線特別遠的點畫紅圈）；每一格都填完才算完成。AI 批改照片、回饋推論時會讀這份數據，推論頁上方也會顯示這兩張圖。</Muted>
+    <Muted className="mt-1">不計分。學生在表格填數字，會即時畫出折線圖與趨勢圖（最適合直線＋斜率，離線特別遠的點用該線顏色圈起來；開啟「計算變化量」時共三張圖）；每一格都填完才算完成。AI 批改照片時以這份數據為準（照片數字對不上會判需修正），回饋推論時也會讀它；推論頁、老師批改頁上方也會顯示這些圖。</Muted>
     <div className="mt-2 rounded-xl bg-slate-50 p-3"><ChartEditor cfg={c} setCfg={setC} withValues={false} /></div>
     <div className="mt-3 rounded-xl bg-amber-50/60 p-3">
       <label className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={!!c.delta} onChange={x => setC(cc => { cc.delta = x.target.checked; if (x.target.checked && !cc.deltaLabel) cc.deltaLabel = '上升溫度（℃）'; })} /> 讓學生計算變化量（每條線多一欄：這格 − 第一格，例如上升溫度）</label>

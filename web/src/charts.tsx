@@ -1,4 +1,4 @@
-// 圖表：折線圖（點相連）、趨勢圖（最適合直線＋斜率＋離線太遠的點紅圈）、兩張並排（數據紀錄、推論頁、老師批改頁共用）
+// 圖表：折線圖（點相連）、趨勢圖（最適合直線＋斜率＋離線太遠的點用該線顏色圈起來）、兩張並排（數據紀錄、推論頁、老師批改頁共用）
 import type { ReactNode } from 'react';
 
 export interface Series { name: string; color?: string; values: (number | null | undefined)[]; deltas?: (number | null | undefined)[] }
@@ -55,7 +55,7 @@ function stepOf(xs: number[]) {
   return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
 }
 
-/** 每條線的趨勢：直線、紅圈、斜率文字 */
+/** 每條線的趨勢：直線、偏離點的圈、斜率文字 */
 export function trends(cfg: ChartCfg) {
   const all = cfg.series.flatMap(s => pointsOf(cfg, s).map(p => p[1]));
   const yRange = all.length ? Math.max(...all) - Math.min(...all) : 0;
@@ -144,7 +144,7 @@ export function LineChart({ cfg, label = '折線圖' }: { cfg: ChartCfg | null |
   );
 }
 
-/** 趨勢圖：原始數據點＋每條線的最適合直線（虛線）＋斜率；離線特別遠的點畫紅圈 */
+/** 趨勢圖：原始數據點＋每條線的最適合直線（虛線）＋斜率；離線特別遠的點用該線顏色圈起來 */
 export function TrendChart({ cfg }: { cfg: ChartCfg }) {
   const tr = trends(cfg);
   const anyFlag = tr.some(t => t.flags.some(Boolean));
