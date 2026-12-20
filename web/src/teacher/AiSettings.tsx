@@ -11,6 +11,7 @@ export function AiSettings() {
   const s = useLoad(() => call<S>('getAiSettings'), []);
   const [f, setF] = useState({ model: '', dailyLimit: '', threshold: '' });
   const [busy, setBusy] = useState(false);
+  const [models, setModels] = useState<string[] | null>(null);
   useEffect(() => { if (s.data) setF({ model: s.data.model, dailyLimit: String(s.data.dailyLimit), threshold: String(s.data.threshold) }); }, [s.data]);
   if (s.error) return <ErrorBox error={s.error} retry={s.reload} />;
   if (!s.data) return <Loading />;
@@ -22,7 +23,11 @@ export function AiSettings() {
   };
   const test = async () => {
     setBusy(true);
-    try { const r = await call<{ model: string; reply: string }>('testAi'); toast(`連線成功（${r.model}）：${r.reply}`); s.reload(); } catch (e) { toast(errMsg(e)); } finally { setBusy(false); }
+    try { const r = await call<{ model: string; reply: string; seconds: number }>('testAi', { model: f.model }); toast(`連線成功（${r.model}，${r.seconds} 秒）：${r.reply}`); s.reload(); } catch (e) { toast(errMsg(e)); } finally { setBusy(false); }
+  };
+  const listModels = async () => {
+    setBusy(true);
+    try { setModels((await call<{ gemini: string[] }>('aiModels')).gemini); } catch (e) { toast(errMsg(e)); } finally { setBusy(false); }
   };
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -41,6 +46,13 @@ export function AiSettings() {
         {gemini && <Muted className="mb-3">⚠️ Gemini 免費版的內容可能被 Google 用來改善產品（學生照片與姓名會送過去）；免費版每分鐘、每天有次數限制，超過時照片會改由老師批改。</Muted>}
         <label className="mb-1 block text-sm font-medium text-muted">模型名稱</label>
         <Input value={f.model} onChange={e => setF({ ...f, model: e.target.value })} placeholder={gemini ? d.defaults.gemini : d.defaults.claude} />
+        {gemini && d.hasGemini && <div className="mt-2">
+          <Btn small kind="plain" disabled={busy} onClick={listModels}>📋 列出可用的 Gemini 模型（不用額度）</Btn>
+          {models && <div className="mt-2 flex flex-wrap gap-1">
+            {models.length ? models.map(m => <Btn key={m} small kind={m === f.model ? undefined : 'plain'} onClick={() => setF({ ...f, model: m })}>{m}</Btn>) : <Muted>沒有找到可用的模型</Muted>}
+          </div>}
+          <Muted className="mt-1">名稱有 lite 的通常比較快。點一個模型後先按「測試連線」看要幾秒，滿意再按「儲存」。</Muted>
+        </div>}
         <div className="mt-3 grid grid-cols-2 gap-3">
           <div><label className="mb-1 block text-sm font-medium text-muted">每日上限（0＝停用 AI）</label><Input type="number" min={0} value={f.dailyLimit} onChange={e => setF({ ...f, dailyLimit: e.target.value })} /></div>
           <div><label className="mb-1 block text-sm font-medium text-muted">信心門檻（0～1）</label><Input type="number" min={0} max={1} step={0.05} value={f.threshold} onChange={e => setF({ ...f, threshold: e.target.value })} /></div>
@@ -48,7 +60,7 @@ export function AiSettings() {
         <Muted className="mt-2">AI 信心低於門檻、或有項目「無法判讀」時，不會直接發佈，改進老師待批改清單。</Muted>
         <div className="mt-3 flex gap-2">
           <Btn disabled={busy} onClick={save}>💾 儲存</Btn>
-          <Btn kind="plain" disabled={busy || !d.hasKey} onClick={test}>🔌 測試連線（用 1 次額度）</Btn>
+          <Btn kind="plain" disabled={busy || !d.hasKey} onClick={test}>🔌 測試連線（測上面的模型，用 1 次額度）</Btn>
         </div>
       </Card>
       <Card title="📈 用量" className="mb-0">
