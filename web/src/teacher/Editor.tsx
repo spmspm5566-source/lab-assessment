@@ -19,6 +19,16 @@ const parseNums = (s: string) => String(s || '').split(/[,，、\s]+/).filter(x 
 const label = 'mb-1 mt-3 block text-sm font-medium text-muted';
 const area = 'w-full rounded-xl border border-slate-300 bg-white px-3 py-2';
 
+/** 日期時間欄位＋「清除」鈕（iPad 的日期選擇器常常沒有清除鍵，設了就清不掉） */
+function TimeInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="flex items-center gap-2">
+      <Input type="datetime-local" value={value} onChange={x => onChange(x.target.value)} className="min-w-0 flex-1" />
+      {value && <Btn small kind="plain" onClick={() => onChange('')}>清除</Btn>}
+    </div>
+  );
+}
+
 export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: boolean) => void }) {
   const { toast, ask } = useUi();
   const [e, setE] = useState<EditExp>(() => structuredClone({ ...init, openFrom: (init.openFrom || '').slice(0, 16), openTo: (init.openTo || '').slice(0, 16) }));
@@ -61,8 +71,8 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
         </div>
         <label className={label}>說明（學生清單上會顯示）</label><textarea className={area} rows={2} value={e.description} onChange={x => set({ description: x.target.value })} />
         <div className="grid gap-x-3 sm:grid-cols-3">
-          <div><label className={label}>開放時間（空白＝不限）</label><Input type="datetime-local" value={e.openFrom} onChange={x => set({ openFrom: x.target.value })} /></div>
-          <div><label className={label}>結束時間</label><Input type="datetime-local" value={e.openTo} onChange={x => set({ openTo: x.target.value })} /></div>
+          <div className="min-w-0"><label className={label}>開放時間（空白＝不限）</label><TimeInput value={e.openFrom} onChange={v => set({ openFrom: v })} /></div>
+          <div className="min-w-0"><label className={label}>結束時間（空白＝不限）</label><TimeInput value={e.openTo} onChange={v => set({ openTo: v })} /></div>
           <div><label className={label}>步驟解鎖</label><Select value={e.unlockMode} onChange={v => set({ unlockMode: v })} options={[{ value: 'sequential', label: '依序解鎖' }, { value: 'free', label: '自由切換' }]} /></div>
         </div>
         <label className={label}>指派班級</label>
@@ -87,11 +97,11 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
 
       {e.steps.map((st, i) => (
         <Card key={st.id || 'new' + i} className={cx('border-l-4', st.type === 'info' ? 'border-amber-400' : st.type === 'quiz' ? 'border-blue-400' : 'border-green-500')}
-          title={`步驟 ${i + 1}｜${STEP_NAME[st.type]}`}
+          title={`步驟 ${i}｜${STEP_NAME[st.type]}`}
           right={<div className="flex gap-1">
             <Btn small kind="plain" disabled={i === 0} onClick={() => move(i, -1)}>↑</Btn>
             <Btn small kind="plain" disabled={i === e.steps.length - 1} onClick={() => move(i, 1)}>↓</Btn>
-            <Btn small kind="danger" onClick={async () => { if (await ask(`確定刪除「${st.title || '步驟 ' + (i + 1)}」？`, '刪除', true)) setE(v => ({ ...v, steps: v.steps.filter((_, k) => k !== i) })); }}>刪除</Btn>
+            <Btn small kind="danger" onClick={async () => { if (await ask(`確定刪除「${st.title || '步驟 ' + i}」？`, '刪除', true)) setE(v => ({ ...v, steps: v.steps.filter((_, k) => k !== i) })); }}>刪除</Btn>
           </div>}>
           <label className={label}>標題</label><Input value={st.title} onChange={x => setStep(i, s => ({ ...s, title: x.target.value }))} />
           {st.type === 'info' && <>
