@@ -56,7 +56,7 @@ export function init() {
       async get(ids: string[]) { return ids.map(id => ({ id, ...files[id] })); },
       async trash() {},
     };
-    const ai = { hasKey: true, async create(body: unknown) { await new Promise(r => setTimeout(r, 800)); return fakeAi(body); } };
+    const ai = { hasKey: true, hasGemini: true, async create(body: unknown) { await new Promise(r => setTimeout(r, 800)); return fakeAi(body); } };
     ctx = () => ({ db, now: Date.now(), relay, ai });
     // 預先建一個開放給 810 的「實驗 5-1」，加一個 AI 批改的照片步驟
     const T = 'teacher@' + DOMAIN;

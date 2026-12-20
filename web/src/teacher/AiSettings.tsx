@@ -4,7 +4,7 @@ import { call } from '../api.ts';
 import { Btn, Card, ErrorBox, Input, Loading, Muted, errMsg, useLoad, useUi } from '../ui.tsx';
 import { Tag } from '../lab.tsx';
 
-interface S { hasKey: boolean; relay: boolean; model: string; dailyLimit: number; threshold: number; usage: { day: string; dayCalls: number; month: string; monthCalls: number; monthIn: number; monthOut: number } }
+interface S { hasKey: boolean; hasClaude: boolean; hasGemini: boolean; defaults: { claude: string; gemini: string }; relay: boolean; model: string; dailyLimit: number; threshold: number; usage: { day: string; dayCalls: number; month: string; monthCalls: number; monthIn: number; monthOut: number } }
 
 export function AiSettings() {
   const { toast } = useUi();
@@ -15,6 +15,7 @@ export function AiSettings() {
   if (s.error) return <ErrorBox error={s.error} retry={s.reload} />;
   if (!s.data) return <Loading />;
   const d = s.data;
+  const gemini = /^gemini-/.test(f.model);
   const save = async () => {
     setBusy(true);
     try { await call('saveAiSettings', f); toast('已儲存'); s.reload(); } catch (e) { toast(errMsg(e)); } finally { setBusy(false); }
@@ -27,12 +28,19 @@ export function AiSettings() {
     <div className="grid gap-4 lg:grid-cols-2">
       <Card title="🤖 AI 批改設定" className="mb-0">
         <div className="mb-3 flex flex-wrap gap-2">
-          {d.hasKey ? <Tag color="green">已設定 API 金鑰</Tag> : <Tag color="red">還沒設定 API 金鑰</Tag>}
+          {d.hasClaude ? <Tag color="green">Claude 金鑰已設定</Tag> : <Tag color="gray">Claude 金鑰未設定</Tag>}
+          {d.hasGemini ? <Tag color="green">Gemini 金鑰已設定</Tag> : <Tag color="gray">Gemini 金鑰未設定</Tag>}
           {d.relay ? <Tag color="green">照片中繼站已設定</Tag> : <Tag color="red">照片中繼站還沒設定</Tag>}
         </div>
-        {!d.hasKey && <Muted className="mb-3">金鑰存在 Supabase 的 secret（不進資料庫、不回傳網頁）。設定方式見說明文件「部署步驟」。沒設定時，AI 模式的照片會自動進老師待批改清單。</Muted>}
-        <label className="mb-1 block text-sm font-medium text-muted">模型</label>
-        <Input value={f.model} onChange={e => setF({ ...f, model: e.target.value })} placeholder="claude-sonnet-5-5" />
+        {!d.hasKey && <Muted className="mb-3">目前選的模型還沒有金鑰：AI 模式的照片會自動進老師待批改清單。金鑰存在 Supabase 的 secret（ANTHROPIC_API_KEY 或 GEMINI_API_KEY，不進資料庫、不回傳網頁）。</Muted>}
+        <label className="mb-1 block text-sm font-medium text-muted">AI 服務</label>
+        <div className="mb-3 flex flex-wrap gap-2">
+          <Btn small kind={gemini ? 'plain' : undefined} onClick={() => setF({ ...f, model: d.defaults.claude })}>Claude（付費）</Btn>
+          <Btn small kind={gemini ? undefined : 'plain'} onClick={() => setF({ ...f, model: d.defaults.gemini })}>Gemini（有免費額度）</Btn>
+        </div>
+        {gemini && <Muted className="mb-3">⚠️ Gemini 免費版的內容可能被 Google 用來改善產品（學生照片與姓名會送過去）；免費版每分鐘、每天有次數限制，超過時照片會改由老師批改。</Muted>}
+        <label className="mb-1 block text-sm font-medium text-muted">模型名稱</label>
+        <Input value={f.model} onChange={e => setF({ ...f, model: e.target.value })} placeholder={gemini ? d.defaults.gemini : d.defaults.claude} />
         <div className="mt-3 grid grid-cols-2 gap-3">
           <div><label className="mb-1 block text-sm font-medium text-muted">每日上限（0＝停用 AI）</label><Input type="number" min={0} value={f.dailyLimit} onChange={e => setF({ ...f, dailyLimit: e.target.value })} /></div>
           <div><label className="mb-1 block text-sm font-medium text-muted">信心門檻（0～1）</label><Input type="number" min={0} max={1} step={0.05} value={f.threshold} onChange={e => setF({ ...f, threshold: e.target.value })} /></div>
