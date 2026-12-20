@@ -35,6 +35,9 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
   const [edit, setEdit] = useState<EditExp | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [reflect, setReflect] = useState<string | null>(null);
+  // 刪除成功就先從畫面拿掉（重新抓清單要等一下，刪有照片的實驗還要等雲端硬碟）
+  const [gone, setGone] = useState<string[]>([]);
+  const rows = (list.data || []).filter(e => !gone.includes(e.expId));
   const act = async (fn: () => Promise<unknown>, msg: string) => {
     try { await fn(); toast(msg); list.reload(); } catch (e) { toast(errMsg(e)); }
   };
@@ -51,12 +54,12 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
       </div>
     }>
       {!!list.error && <ErrorBox error={list.error} retry={list.reload} />}
-      {!list.data ? <Loading /> : !list.data.length ? <Muted className="py-6 text-center">還沒有實驗。可以按「從範本建立」，或「新增實驗」自己出題。</Muted> : (
+      {!list.data ? <Loading /> : !rows.length ? <Muted className="py-6 text-center">還沒有實驗。可以按「從範本建立」，或「新增實驗」自己出題。</Muted> : (
         <div className="overflow-x-auto">
           <table className="tbl">
             <thead><tr><th>實驗</th><th>狀態</th><th>指派班級</th><th>送出／作答中</th><th>照片</th><th>操作</th></tr></thead>
             <tbody>
-              {list.data.map(e => (
+              {rows.map(e => (
                 <tr key={e.expId}>
                   <td><b>{e.title}</b><br /><span className="text-sm text-muted">{e.tag}{!e.mine && '・' + e.owner}</span></td>
                   <td><StatusTag s={e.status} /></td>
@@ -71,7 +74,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
                         ? <Btn small kind="plain" onClick={() => act(() => call('setStatus', { expId: e.expId, status: 'closed' }), '已關閉')}>關閉</Btn>
                         : <Btn small kind="plain" onClick={() => act(() => call('setStatus', { expId: e.expId, status: 'open' }), e.classes.length ? '已開放' : '已開放（還沒指派班級，學生看不到）')}>開放</Btn>}
                       <Btn small kind="plain" onClick={() => act(() => call('copyExp', { expId: e.expId }), '已複製（草稿）')}>複製</Btn>
-                      <Btn small kind="danger" onClick={async () => { if (await ask(`確定刪除「${e.title}」？學生的作答草稿和照片也會一起刪除。`, '刪除', true)) act(() => call('deleteExp', { expId: e.expId }), '已刪除'); }}>刪除</Btn>
+                      <Btn small kind="danger" onClick={async () => { if (await ask(`確定刪除「${e.title}」？學生的作答草稿和照片也會一起刪除。`, '刪除', true)) act(async () => { await call('deleteExp', { expId: e.expId }); setGone(g => [...g, e.expId]); }, '已刪除'); }}>刪除</Btn>
                     </div>
                   </td>
                 </tr>
