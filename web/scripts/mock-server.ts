@@ -25,10 +25,15 @@ const files: Record<string, { mime: string; data: string; name: string }> = {};
 const usedPut = new Set<string>();
 let seq = 0;
 
-/** 假 AI：看照片張數給個像樣的結果（第一項正確、其餘需修正），信心 0.85 */
+/** 假 AI：第 1、3、5… 次批改當作照片看不清楚（測「請重拍」），其他次給個像樣的結果，信心 0.85 */
+let aiCalls = 0;
 function fakeAi(body: any) {
   const text: string = body.messages[0].content.at?.(-1)?.text || '';
   const names = [...text.matchAll(/^\d+\. ([^：\n]+)/gm)].map(m => m[1]);
+  if (names.length && ++aiCalls % 2 === 1) {
+    const reply = { items: names.map((n, i) => ({ name: n, result: i === 0 ? '需修正' : '無法判讀', comment: i === 0 ? '（假 AI）照片反光、紀錄頁只拍到一半。' : '（假 AI）看不到這一項的內容。' })), summary: '（假 AI）看不清楚', overall: '（假 AI）照片反光看不清楚，請在光線充足的地方直拍整張紀錄頁再上傳。', confidence: 0.2 };
+    return { model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(reply) }], usage: { input_tokens: 1500, output_tokens: 300 } };
+  }
   const reply = names.length
     ? { items: names.map((n, i) => ({ name: n, result: i === 0 ? '正確' : i === 1 ? '需修正' : '正確', comment: i === 1 ? '（假 AI）有一個數據和標準答案差太多，請再檢查。' : '（假 AI）這一項做得很好。' })), summary: '（假 AI）讀到：水 0→15℃、沙拉油 0→30℃', overall: '（假 AI）整體不錯，修正第 2 項會更好。', confidence: 0.85 }
     : null;

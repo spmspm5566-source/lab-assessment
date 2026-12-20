@@ -1,8 +1,8 @@
 // 學生：我的實驗 → 作答（步驟分頁：說明／題目／照片）→ 送出後學習分析
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.ts';
 import { Btn, Card, ErrorBox, Loading, Muted, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
-import { GradeBox, LETTERS, LineChart, PhotoModal, Tag, type Grade } from '../lab.tsx';
+import { GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
 
 interface ExpItem { expId: string; title: string; tag: string; description: string; open: boolean; total: number; done: number; state: string; score: number | null }
 
@@ -39,7 +39,7 @@ function MyExps({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 // ---------------- 作答 ----------------
-interface Round { uploadId: string; round: number; uploadedAt: string; photoCount: number; status: string; aiMode: boolean; result: Grade | null }
+interface Round { uploadId: string; round: number; uploadedAt: string; photoCount: number; status: string; aiMode: boolean; result: Grade | null; retake?: { message: string; items: { name: string; comment: string }[] } | null }
 interface PhotoState { rounds: Round[]; canUpload: boolean; replace: boolean; roundsLeft: number; reason: string }
 interface Step {
   id: string; type: 'info' | 'quiz' | 'photo'; title: string; content: any;
@@ -212,6 +212,13 @@ function QuizStep({ st, no, x, setX, busy, isLast, onNext, onSubmit }: {
   );
 }
 
+/** 最近一次上傳的照片直接顯示（換照片後 at 會變，重新載入） */
+function LatestPhotos({ uploadId, at }: { uploadId: string; at: string }) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const load = useMemo(() => () => photosOf(uploadId), [uploadId, at]);
+  return <PhotoStrip load={load} />;
+}
+
 function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }: {
   st: Step; no: number; x: Exp; isLast: boolean; setBusy: (s: string) => void; onUploaded: (r: unknown) => Promise<void>; onNext: () => void; onSubmit: () => void;
 }) {
@@ -229,11 +236,33 @@ function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }:
       const res: any = await uploadPhotos(x.expId, st.id, picks as Pick[]);
       setPicks([]);
       await onUploaded(res);
-      toast(res.ai?.published ? '上傳成功！AI 已批改完成，結果在下方。' : res.ai ? '上傳成功！這次要等老師確認後才會顯示結果。' : '上傳成功！等老師批改後會顯示結果。');
+      toast(res.ai?.retake ? '⚠️ AI 看不清楚這張照片，請看提示重拍。' : res.ai?.published ? '上傳成功！AI 已批改完成，結果在下方。' : res.ai ?'上傳成功！這次要等老師確認後才會顯示結果。' : '上傳成功！等老師批改後會顯示結果。');
     } catch (e) { toast(errMsg(e)); } finally { setBusy(''); }
   };
   const ready = picks.filter(Boolean).length === c.photoCount;
   const done = x.doneStepIds.includes(st.id);
+  // 最近一次上傳放最上面、照片直接顯示；下面是上傳區，更早的上傳排在最後
+  const latest = ph.rounds[ph.rounds.length - 1];
+  const older = ph.rounds.slice(0, -1).reverse();
+  const roundCard = (r: Round, isLatest: boolean) => (
+    <div key={r.uploadId} className={cx('mt-3 rounded-xl border p-3', r.retake ? 'border-amber-300 bg-amber-50/40' : 'border-line')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <b>第 {r.round} 次上傳</b><span className="text-sm text-muted">{fmtTime(r.uploadedAt)}</span>
+        {r.status === 'published' ? <Tag color="green">{r.result?.gradedBy === 'AI' ? '🤖 AI 已批改' : '已批改'}</Tag>
+          : r.retake ? <Tag color="red">📸 請重拍</Tag> : <Tag color="yellow">等待老師批改</Tag>}
+        {!isLatest && <Btn small kind="plain" className="ml-auto" onClick={() => setView(() => () => photosOf(r.uploadId))}>🖼️ 看照片</Btn>}
+      </div>
+      {r.retake && (
+        <div className="mt-2 rounded-lg bg-amber-100 p-3 text-amber-900">
+          <b>🤖 AI 看不清楚你的照片，請重拍後在下方「換一張照片」上傳：</b>
+          <p className="mt-1">{r.retake.message}</p>
+          {r.retake.items.length > 0 && <ul className="mt-1 list-disc pl-5 text-sm">{r.retake.items.map((it, k) => <li key={k}><b>{it.name}</b>：{it.comment}</li>)}</ul>}
+        </div>
+      )}
+      {isLatest && <div className="mt-2"><LatestPhotos uploadId={r.uploadId} at={r.uploadedAt} /></div>}
+      {r.status === 'published' ? <GradeBox g={r.result} /> : !r.retake && <Muted className="mt-1">已上傳成功，老師批改後會在這裡顯示結果。</Muted>}
+    </div>
+  );
   return (
     <>
       <StepTitle no={no} title={st.title} />
@@ -242,16 +271,7 @@ function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }:
         評分項目：{c.rubric.map((r: any) => `${r.name}（${r.points} 分）`).join('、')}｜需上傳 {c.photoCount} 張｜批改後可重新上傳 {c.maxRetries} 次
         {c.gradingMode === 'ai' ? '｜🤖 上傳後 AI 會立即批改' : c.gradingMode === 'ai_review' ? '｜🤖 AI 初評後由老師確認' : ''}
       </Muted>
-      {[...ph.rounds].reverse().map(r => (
-        <div key={r.uploadId} className="mt-3 rounded-xl border border-line p-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <b>第 {r.round} 次上傳</b><span className="text-sm text-muted">{fmtTime(r.uploadedAt)}</span>
-            {r.status === 'published' ? <Tag color="green">{r.result?.gradedBy === 'AI' ? '🤖 AI 已批改' : '已批改'}</Tag> : <Tag color="yellow">等待老師批改</Tag>}
-            <Btn small kind="plain" className="ml-auto" onClick={() => setView(() => () => photosOf(r.uploadId))}>🖼️ 看照片</Btn>
-          </div>
-          {r.status === 'published' ? <GradeBox g={r.result} /> : <Muted className="mt-1">已上傳成功，老師批改後會在這裡顯示結果。</Muted>}
-        </div>
-      ))}
+      {latest && roundCard(latest, true)}
       {ph.canUpload ? (
         <div className="mt-4 rounded-xl border-2 border-dashed border-brand/40 p-3">
           <h3 className="font-bold">{ph.rounds.length ? (ph.replace ? `🔄 換一張照片（取代第 ${ph.rounds[ph.rounds.length - 1].round} 次）` : `🔁 修正後重新上傳（第 ${ph.rounds.length + 1} 次）`) : '⬆️ 上傳照片'}</h3>
@@ -268,6 +288,7 @@ function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }:
           <Btn className="w-full" disabled={!ready} onClick={upload}>上傳 {c.photoCount} 張照片</Btn>
         </div>
       ) : ph.reason ? <Muted className="mt-3">{ph.reason}</Muted> : null}
+      {older.map(r => roundCard(r, false))}
       {!x.submitted && done && (
         isLast ? <Btn className="mt-4 w-full bg-ok" onClick={onSubmit}>確認送出全部作答並查看分析 ✅</Btn>
           : <Btn className="mt-4 w-full" onClick={() => { setPicks([]); onNext(); }}>前往下一步 ➔</Btn>
