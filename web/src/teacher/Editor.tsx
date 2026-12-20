@@ -14,7 +14,7 @@ export interface EditExp {
 
 const STEP_NAME: Record<string, string> = { info: '📄 說明頁', data: '📊 數據紀錄', quiz: '📝 題目頁', photo: '📷 照片上傳', reflect: '🧠 實驗推論' };
 const blankRubric = () => ({ name: '', check: '', points: 1 });
-const blankPhoto = () => ({ type: 'photo', title: '拍照上傳紀錄', content: { prompt: '請把整張紀錄頁直拍，字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'manual', strictness: 'normal', referenceData: '', rubric: [blankRubric()] } });
+const blankPhoto = () => ({ type: 'photo', title: '拍照上傳紀錄', content: { prompt: '請把整張紀錄頁拍清楚：資料直的長就直拍，橫的寬就橫拍；字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'manual', strictness: 'normal', referenceData: '', rubric: [blankRubric()] } });
 const ex = (text: string) => ({ text, exclusive: true });
 const op = (text: string) => ({ text, exclusive: false });
 /** 新的推論步驟：通用選項；可按「AI 產生選項草稿」依實驗內容改寫 */

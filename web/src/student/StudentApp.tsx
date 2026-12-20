@@ -521,7 +521,6 @@ function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }:
             {Array.from({ length: c.photoCount }, (_, k) => (
               <label key={k} className="relative grid aspect-[3/4] cursor-pointer place-items-center overflow-hidden rounded-xl border border-line bg-slate-50 text-center text-muted">
                 {picks[k] ? <img src={picks[k]!.preview} alt="" className="h-full w-full object-contain" /> : <span>📷 第 {k + 1} 張<br /><small>點這裡拍照或選照片</small></span>}
-                {picks[k] && !picks[k]!.portrait && <span className="absolute bottom-1 left-1 right-1 rounded bg-amber-100 px-1 text-xs text-amber-800">⚠️ 看起來是橫拍</span>}
                 <input type="file" accept="image/*" capture="environment" className="hidden" onChange={e => { pick(k, e.target.files?.[0]); e.target.value = ''; }} />
               </label>
             ))}
