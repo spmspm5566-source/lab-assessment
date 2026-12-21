@@ -8,14 +8,17 @@ import type { ExpRow } from './Teacher.tsx';
 
 interface Row {
   uploadId: string; expId: string; expTitle: string; stepTitle: string; cls: string; seat: string; name: string; round: number; uploadedAt: string;
-  gradeStatus: string; score: number | null; max: number | null; gradedBy: string; ai: { ok: boolean; score?: number; max?: number; confidence?: number; review?: boolean; error?: string } | null;
+  team?: boolean; gradeStatus: string; score: number | null; max: number | null; gradedBy: string; ai: { ok: boolean; score?: number; max?: number; confidence?: number; review?: boolean; error?: string } | null;
 }
 interface Detail {
   uploadId: string; round: number; uploadedAt: string; gradeStatus: string; expTitle: string; stepTitle: string; prompt: string;
   student: { cls: string; seat: string; name: string }; rubric: { name: string; check: string; points: number }[]; resultOptions: string[];
   gradingMode: string; result: Grade | null; ai: AiResult | null; previous: { round: number; result: Grade | null }[];
-  fileIds: string[]; data?: (ChartCfg & { title: string; deltaLabel?: string })[]; photos: { relayUrl: string; ticket: string; count: number };
+  team?: Team | null; fileIds: string[]; data?: (ChartCfg & { title: string; deltaLabel?: string })[]; photos: { relayUrl: string; ticket: string; count: number };
 }
+
+interface TeamMember { key: string; seat: string; name: string; absent: boolean; adj: { score: number; reason: string } | null }
+interface Team { cls: string; group: string; by: { name: string; at: string } | null; members: TeamMember[] }
 
 export function Grading({ initialExp }: { initialExp: string }) {
   const { toast, ask } = useUi();
@@ -61,7 +64,7 @@ export function Grading({ initialExp }: { initialExp: string }) {
             <tbody>{rows.map(u => (
               <tr key={u.uploadId}>
                 <td>{u.gradeStatus === 'draft' && <input type="checkbox" checked={checked.includes(u.uploadId)} onChange={e => setChecked(v => e.target.checked ? [...v, u.uploadId] : v.filter(x => x !== u.uploadId))} />}</td>
-                <td className="whitespace-nowrap">{u.cls} 班 {u.seat} 號 <b>{u.name}</b></td>
+                <td className="whitespace-nowrap">{u.team ? <>{u.cls} 班 <b>👥 {u.name}</b></> : <>{u.cls} 班 {u.seat} 號 <b>{u.name}</b></>}</td>
                 <td>{u.expTitle}<br /><span className="text-sm text-muted">{u.stepTitle}</span></td>
                 <td>第 {u.round} 次</td><td className="whitespace-nowrap">{fmtTime(u.uploadedAt)}</td>
                 <td><div className="flex flex-wrap gap-1"><GradeTag s={u.gradeStatus} /><AiTag u={u} /></div></td>
@@ -154,7 +157,7 @@ function Grader({ uploadId, rows, onClose, onNext }: { uploadId: string; rows: R
     <div>
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <button type="button" className="text-brand" onClick={onClose}>← 回清單</button>
-        <h2 className="text-lg font-bold">📷 {d.student.cls} 班 {d.student.seat} 號 {d.student.name}｜第 {d.round} 次</h2>
+        <h2 className="text-lg font-bold">📷 {d.team ? `${d.student.cls} 班 👥 ${d.student.name}` : `${d.student.cls} 班 ${d.student.seat} 號 ${d.student.name}`}｜第 {d.round} 次</h2>
         <GradeTag s={d.gradeStatus} />
       </div>
       <Muted className="mb-3">{d.expTitle}／{d.stepTitle}｜上傳 {fmtTime(d.uploadedAt)}{idx >= 0 && `｜清單第 ${idx + 1} / ${rows.length} 筆`}</Muted>
@@ -202,8 +205,47 @@ function Grader({ uploadId, rows, onClose, onNext }: { uploadId: string; rows: R
           </div>
           <Muted className="mt-2">鍵盤：<b>1／2／3</b> 選目前項目的結果（自動跳下一項），<b>Enter</b> 發佈並批改下一份。</Muted>
           {busy && <p className="mt-2 text-brand">{busy}</p>}
+          {d.team && <TeamPanel uploadId={d.uploadId} team={d.team} max={max} published={d.gradeStatus === 'published'} />}
         </Card>
       </div>
+    </div>
+  );
+}
+
+/** 整組交：組員清單（批一次套用全組）；可對個人改分＋原因，請假的不給分（在「👥 分組」標請假） */
+function TeamPanel({ uploadId, team, max, published }: { uploadId: string; team: Team; max: number; published: boolean }) {
+  const { toast } = useUi();
+  const [members, setMembers] = useState(team.members);
+  const [edit, setEdit] = useState<{ key: string; score: string; reason: string } | null>(null);
+  useEffect(() => { setMembers(team.members); setEdit(null); }, [team]);
+  const save = async (key: string, score: string, reason: string) => {
+    try { setMembers(await call<TeamMember[]>('teamAdjust', { uploadId, key, score, reason })); setEdit(null); toast(score === '' ? '已取消個別改分' : '已改分'); }
+    catch (e) { toast(errMsg(e)); }
+  };
+  return (
+    <div className="mt-4 rounded-xl border border-violet-200 bg-violet-50/50 p-3">
+      <b>👥 {team.cls} 班第 {team.group} 組・批一次套用全組</b>
+      {team.by && <Muted>最後由 {team.by.name} 上傳（{fmtTime(team.by.at)}）</Muted>}
+      {!published && <Muted>發佈後全組同分；下面可以先對個人改分。</Muted>}
+      {members.map(m => (
+        <div key={m.key} className="flex flex-wrap items-center gap-2 border-t border-violet-100 py-2 first:border-t-0">
+          <span className="w-24 shrink-0">{m.seat} {m.name}</span>
+          {m.absent ? <Tag>請假・不給分</Tag> : m.adj ? <Tag color="yellow">個別 {m.adj.score} / {max} 分：{m.adj.reason}</Tag> : <Tag color="green">全組同分</Tag>}
+          {!m.absent && (edit?.key === m.key ? (
+            <span className="flex w-full flex-wrap items-center gap-2">
+              <span className="w-24"><Input inputMode="decimal" placeholder={`0～${max}`} value={edit.score} onChange={e => setEdit({ ...edit, score: e.target.value })} /></span>
+              <Input className="min-w-40 flex-1" placeholder="原因（例如：沒有參與拍照與紀錄）" value={edit.reason} onChange={e => setEdit({ ...edit, reason: e.target.value })} />
+              <Btn small onClick={() => save(m.key, edit.score.trim() || '0', edit.reason)}>儲存</Btn>
+              <Btn small kind="plain" onClick={() => setEdit(null)}>取消</Btn>
+            </span>
+          ) : (
+            <span className="ml-auto flex gap-1">
+              <Btn small kind="plain" onClick={() => setEdit({ key: m.key, score: m.adj ? String(m.adj.score) : '', reason: m.adj?.reason || '' })}>個別改分</Btn>
+              {m.adj && <Btn small kind="plain" onClick={() => save(m.key, '', '')}>取消改分</Btn>}
+            </span>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }

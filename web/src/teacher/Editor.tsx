@@ -405,6 +405,7 @@ function DataEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) =>
       <Muted className="mt-1">開啟後：學生自己算、填這一欄，算錯的格子會標紅框，全部算對才能下一步；圖會變成三張（原始數據折線圖、變化量折線圖、變化量趨勢圖）。</Muted>
     </div>
     <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={!!c.allowCustomX} onChange={x => setC(cc => { cc.allowCustomX = x.target.checked; })} /> 允許學生自己增減、修改 X 軸的點（例如實驗多量了幾次）</label>
+    <label className="mt-3 flex items-center gap-2 rounded-xl bg-violet-50 p-3"><input type="checkbox" className="h-5 w-5" checked={!!c.team} onChange={x => setC(cc => { cc.team = x.target.checked; })} /> <span>👥 整組交一份<span className="block text-sm text-muted">組內任一人都能填、改，全組看到同一份；組員都算完成這一步。分組和課前檢核同一套（闖關分組優先，沒有就學生自選，老師可在「👥 分組」改）。</span></span></label>
   </>;
 }
 
@@ -438,6 +439,7 @@ function PhotoEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) =
       <Select label="批改後可重新上傳" value={String(c.maxRetries)} onChange={v => setC(cc => { cc.maxRetries = Number(v); })} options={range(0, 3, '次')} />
       <Select label="批改方式" value={c.gradingMode} onChange={v => setC(cc => { cc.gradingMode = v; })} options={Object.entries(MODE_TEXT).map(([value, l]) => ({ value, label: l }))} />
     </div>
+    <label className="mt-3 flex items-center gap-2 rounded-xl bg-violet-50 p-3"><input type="checkbox" className="h-5 w-5" checked={!!c.team} onChange={x => setC(cc => { cc.team = x.target.checked; })} /> <span>👥 整組交一份<span className="block text-sm text-muted">組內任一人上傳、重拍，全組看到同一份；老師批一次套用全組，可在批改頁對個人改分；請假的組員不給分。</span></span></label>
     {c.gradingMode !== 'manual' && (
       <div className="mt-2 grid gap-x-3 sm:grid-cols-[12rem_1fr]">
         <div><label className={label}>寬鬆度（給 AI 的標準）</label><Select value={c.strictness} onChange={v => setC(cc => { cc.strictness = v; })} options={Object.entries(STRICT_TEXT).map(([value, l]) => ({ value, label: l }))} /></div>

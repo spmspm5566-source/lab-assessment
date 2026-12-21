@@ -10,7 +10,7 @@ import { AiSettings } from './AiSettings.tsx';
 import { ReflectReport } from './ReflectReport.tsx';
 import { PrelabBoard } from './PrelabBoard.tsx';
 
-export interface ExpRow { expId: string; title: string; tag: string; status: string; classes: string[]; owner: string; mine: boolean; started: number; submitted: number; pending: number; hasPrelab?: boolean }
+export interface ExpRow { expId: string; title: string; tag: string; status: string; classes: string[]; owner: string; mine: boolean; started: number; submitted: number; pending: number; hasPrelab?: boolean; hasTeam?: boolean }
 
 export function Teacher({ init, shell, onImpersonate }: { init: InitData; shell: (tabs: ReactNode, body: ReactNode) => ReactNode; onImpersonate: (id: string) => void }) {
   const [tab, setTab] = useState<'exp' | 'grade' | 'test' | 'ai'>('exp');
@@ -71,7 +71,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
                   <td>
                     <div className="flex flex-wrap gap-1">
                       <Btn small kind="ghost" onClick={() => open(e.expId)}>編輯</Btn>
-                      {e.hasPrelab && <Btn small kind="warn" onClick={() => setBoard(e.expId)}>👥 課前檢核</Btn>}
+                      {(e.hasPrelab || e.hasTeam) && <Btn small kind="warn" onClick={() => setBoard(e.expId)}>👥 {e.hasPrelab ? '課前檢核' : '分組'}</Btn>}
                       <Btn small kind="plain" onClick={() => setReflect(e.expId)}>🧠 推論</Btn>
                       {e.status === 'open'
                         ? <Btn small kind="plain" onClick={() => act(() => call('setStatus', { expId: e.expId, status: 'closed' }), '已關閉')}>關閉</Btn>

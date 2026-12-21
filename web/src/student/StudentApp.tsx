@@ -1,7 +1,7 @@
 // 學生：我的實驗 → 作答（步驟分頁：說明／數據紀錄／照片／實驗推論／題目）→ 送出後學習分析
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.ts';
-import { Btn, Card, ErrorBox, Loading, Muted, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
+import { Btn, Card, ErrorBox, Loading, Muted, Select, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
 import { DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
 import type { ChartCfg } from '../charts.tsx';
 import { PrelabStep, type GroupView, type PrelabState } from './PrelabStep.tsx';
@@ -51,8 +51,11 @@ interface Step {
   photo?: PhotoState;
   reflect?: ReflectState;
   data?: DataState;
+  teamBy?: { name: string; at: string } | null;
 }
-interface Exp { expId: string; title: string; tag: string; description: string; unlockMode: string; open: boolean; openFrom?: string; group?: GroupView | null; steps: Step[]; doneStepIds: string[]; answers: Record<string, number>; submitted: boolean; result: any }
+/** 整組交：我的組（沒有組別時 group 空白） */
+interface TeamView { group: string; source: string; canChoose: boolean; max: number; members: { name: string; seat: string; me: boolean; absent: boolean }[] }
+interface Exp { expId: string; title: string; tag: string; description: string; unlockMode: string; open: boolean; openFrom?: string; group?: GroupView | null; team?: TeamView | null; steps: Step[]; doneStepIds: string[]; answers: Record<string, number>; submitted: boolean; result: any }
 
 function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
   const { toast, ask } = useUi();
@@ -72,6 +75,21 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
   }, [expId]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { window.scrollTo(0, 0); }, [cur]);
+  // 整組交的照片步驟：每 12 秒看組員有沒有新上傳（數據步驟由 DataStep 自己更新）
+  const busyRef = useRef('');
+  busyRef.current = busy;
+  const photoTeamId = x && cur !== 'result' && !x.submitted && x.steps[cur]?.type === 'photo' && x.steps[cur]?.content?.team ? x.steps[cur].id : '';
+  useEffect(() => {
+    if (!photoTeamId) return;
+    const t = window.setInterval(async () => {
+      if (busyRef.current || document.hidden) return;
+      try {
+        const e = await call<Exp>('getExp', { expId });
+        setX(v => v && { ...v, team: e.team, doneStepIds: e.doneStepIds, steps: v.steps.map(s => (s.id === photoTeamId ? e.steps.find(z => z.id === s.id) || s : s)) });
+      } catch { /* 下次再試 */ }
+    }, 12_000);
+    return () => clearInterval(t);
+  }, [photoTeamId, expId]);
 
   if (err) return <><ErrorBox error={err} /><Btn kind="plain" className="mt-3" onClick={onBack}>← 回我的實驗</Btn></>;
   if (!x) return <Loading />;
@@ -98,6 +116,7 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
     });
   };
   const st = cur === 'result' ? null : x.steps[cur];
+  const chooseTeam = (g: string) => run('', async () => { await call('teamGroup', { expId, group: Number(g) }); await load(cur); toast('已加入第 ' + g + ' 組'); });
 
   return (
     <div>
@@ -125,6 +144,7 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
         )}
       </nav>
       <Card>
+        {st?.content?.team && <TeamBox t={x.team || null} st={st} ro={x.submitted} onChoose={chooseTeam} />}
         {cur === 'result' && x.result && <Result r={x.result} />}
         {st?.type === 'info' && <InfoStep key={st.id} st={st} no={cur as number} done={isDone(st)} readOnly={x.submitted} busy={!!busy}
           onNext={() => run('', async () => { const d = isDone(st) ? x.doneStepIds : await call<string[]>('completeInfo', { expId, stepId: st.id }); setX({ ...x, doneStepIds: d }); next(d); })} />}
@@ -146,6 +166,31 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
           onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
       </Card>
       {busy && <div className="fixed inset-0 z-50 grid place-items-center bg-black/30"><div className="max-w-xs rounded-2xl bg-white p-5 text-center shadow-xl"><div className="mb-2 text-3xl">⏳</div>{busy}</div></div>}
+    </div>
+  );
+}
+
+/** 整組交的步驟上方：我的組、組員、最後是誰交的；沒有組別就選組 */
+function TeamBox({ t, st, ro, onChoose }: { t: TeamView | null; st: Step; ro: boolean; onChoose: (g: string) => void }) {
+  const [changing, setChanging] = useState(false);
+  const opts = [{ value: '', label: '請選擇…' }, ...Array.from({ length: t?.max || 8 }, (_, i) => ({ value: String(i + 1), label: '第 ' + (i + 1) + ' 組' }))];
+  const verb = st.type === 'photo' ? '上傳、重拍' : '填寫、修改';
+  if (!t?.group) return (
+    <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3">
+      <b>👥 這一步整組交一份</b>
+      {t?.canChoose && !ro ? <div className="mt-2 flex flex-wrap items-center gap-2">請選擇你的組別：<Select value="" onChange={onChoose} options={opts} /></div>
+        : <p className="mt-1">你還沒有組別，請找老師分組。</p>}
+    </div>
+  );
+  return (
+    <div className="mb-4 rounded-xl border border-violet-200 bg-violet-50 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <b>👥 整組交一份・第 {t.group} 組</b>
+        <span className="text-[15px]">{t.members.map((m, k) => <span key={k} className={cx('mr-2', m.me && 'font-bold', m.absent && 'text-muted line-through')}>{m.name}{m.absent ? '（請假）' : ''}</span>)}</span>
+        {t.canChoose && !ro && !changing && <Btn small kind="plain" className="ml-auto" onClick={() => setChanging(true)}>換組</Btn>}
+      </div>
+      {changing && <div className="mt-2 flex flex-wrap items-center gap-2">換到：<Select value={t.group} onChange={g => { setChanging(false); if (g && g !== t.group) onChoose(g); }} options={opts} /><Btn small kind="plain" onClick={() => setChanging(false)}>取消</Btn></div>}
+      <p className="mt-1 text-sm text-muted">組內任一人{verb}，全組都看得到同一份，組員都算完成這一步{st.teamBy ? `；最後由 ${st.teamBy.name} 在 ${fmtTime(st.teamBy.at)} 更新` : ''}。</p>
     </div>
   );
 }
@@ -361,8 +406,10 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
   const [dels, setDels] = useState<string[][]>(grid(init.deltas));
   const [saved, setSaved] = useState('');
   const timer = useRef(0);
-  const ro = x.submitted;
+  const team = !!c.team;
+  const ro = x.submitted || (team && !x.team?.group);
   const custom = !!c.allowCustomX && !ro;
+  const lastEdit = useRef(0);
   const state = (a: string[], v: string[][], d: string[][]): DataState => ({ x: a.map(t => toNum(t) ?? NaN), values: v.map(row => row.map(toNum)), deltas: d.map(row => row.map(toNum)) });
   const args = (a: string[], v: string[][], d: string[][]) => ({ expId: x.expId, stepId: st.id, ...(c.allowCustomX ? { x: a } : {}), values: v, ...(delta ? { deltas: d } : {}) });
   const keep = (d: DataState) => setX(e => e && { ...e, steps: e.steps.map(s => (s.id === st.id ? { ...s, data: d } : s)) });
@@ -372,6 +419,7 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
     return d !== null && v !== null && v0 !== null && Math.abs(d - (v - v0)) > 0.05 + 1e-9;
   };
   const change = (a: string[], v: string[][], d: string[][]) => {
+    lastEdit.current = Date.now();
     setXs(a); setVals(v); setDels(d); keep(state(a, v, d));
     setSaved('儲存中…');
     clearTimeout(timer.current);
@@ -382,6 +430,22 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
     }, 1000);
   };
   useEffect(() => () => clearTimeout(timer.current), []);
+  // 整組交：每 10 秒看組員有沒有改數據（自己正在打字的 8 秒內不更新，避免蓋掉）
+  useEffect(() => {
+    if (!team || x.submitted) return;
+    const t = window.setInterval(async () => {
+      if (document.hidden || Date.now() - lastEdit.current < 8000) return;
+      try {
+        const e = await call<Exp>('getExp', { expId: x.expId });
+        const d = e.steps.find(s => s.id === st.id)?.data;
+        if (!d || Date.now() - lastEdit.current < 8000) return;
+        const g = (src: (number | null)[][] | undefined) => series.map((_, k) => d.x.map((_v, i) => str(src?.[k]?.[i])));
+        setXs(d.x.map(str)); setVals(g(d.values)); setDels(g(d.deltas));
+        setX(v => v && { ...v, team: e.team, doneStepIds: e.doneStepIds, steps: v.steps.map(s => (s.id === st.id ? { ...s, data: d, teamBy: e.steps.find(z => z.id === st.id)?.teamBy } : s)) });
+      } catch { /* 下次再試 */ }
+    }, 10_000);
+    return () => clearInterval(t);
+  }, [team, x.submitted, x.expId, st.id]);   // eslint-disable-line react-hooks/exhaustive-deps
   const put = (g: string[][], k: number, i: number, t: string) => g.map((row, kk) => (kk === k ? row.map((o, ii) => (ii === i ? t : o)) : row));
   const setCell = (k: number, i: number, t: string) => change(xs, put(vals, k, i, t), dels);
   const setDel = (k: number, i: number, t: string) => change(xs, vals, put(dels, k, i, t));
@@ -443,7 +507,7 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
       {!ro && <>
         <p className="mb-2 h-5 text-sm text-muted">{saved}</p>
         {isLast ? <Btn className="w-full bg-ok" onClick={finish}>確認送出全部作答並查看分析 ✅</Btn>
-          : <Btn className="w-full" onClick={finish}>數據填好了，前往下一步 ➔</Btn>}
+          : <Btn className="w-full" onClick={finish}>{team ? '數據填好了（全組都算完成），前往下一步 ➔' : '數據填好了，前往下一步 ➔'}</Btn>}
       </>}
     </>
   );
@@ -563,7 +627,8 @@ function Result({ r }: { r: any }) {
       {(r.photos || []).map((p: any) => (
         <div key={p.stepId}>
           <h3 className="mb-1 mt-5 font-bold">📷 {p.title} 批改結果</h3>
-          {p.status === 'published' ? <><GradeBox g={p} />{p.waitingNewer && <Muted className="mt-1">⏳ 新上傳的照片還在等老師批改。</Muted>}</> : <Muted>⏳ 照片已上傳，等老師批改後這裡會顯示結果。</Muted>}
+          {p.adjusted && p.status === 'published' && <div className="mb-1 rounded-lg bg-amber-50 p-2 text-amber-900">{p.adjusted === '請假' ? '你這次請假，整組照片不計分。' : `老師調整你的得分為 ${p.score} 分：${p.adjusted}`}</div>}
+          {p.status === 'published' ? <><GradeBox g={p.adjusted ? { ...p, score: p.items.reduce((t: number, it: any) => t + Number(it.score || 0), 0) } : p} />{p.waitingNewer && <Muted className="mt-1">⏳ 新上傳的照片還在等老師批改。</Muted>}</> : <Muted>⏳ 照片已上傳，等老師批改後這裡會顯示結果。</Muted>}
         </div>
       ))}
       {r.pages.map((p: any, n: number) => (
