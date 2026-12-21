@@ -31,6 +31,16 @@ function fakeAi(body: any) {
   const props = body.output_config?.format?.schema?.properties || {};
   const json = (x: unknown) => ({ model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(x) }], usage: { input_tokens: 800, output_tokens: 150 } });
   if (props.feedback) return json({ feedback: '（假 AI）你的圖中沙拉油那條線比較陡，推論和數據一致，很好！誤差原因可以再對照一下：你的水在 90 秒那點偏低，可能是讀數時間延遲。' });
+  // 課前檢核填空：含「種類」「溫度」就算意思相同
+  if (props.results) {
+    const asks = [...String(body.messages[0].content.at(-1).text).matchAll(/【(\d+)】[\s\S]*?學生答案：(.*)/g)];
+    return json({ results: asks.map(m => ({ no: Number(m[1]), ok: /種類|溫度/.test(m[2]) })) });
+  }
+  if (props.questions) return json({ questions: [
+    { kind: 'single', stem: '（假 AI）這個實驗要探討什麼？', options: ['不同物質升溫快慢', '液體的重量', '燒杯的大小'], answer: 0, accepts: [], items: [], hint: '看實驗名稱' },
+    { kind: 'fill', stem: '（假 AI）操縱變因是＿＿＿＿。', options: [], answer: 0, accepts: ['物質種類', '液體種類'], items: [], hint: '什麼東西故意不一樣？' },
+    { kind: 'order', stem: '（假 AI）步驟排序', options: [], answer: 0, accepts: [], items: ['量取液體', '量初溫', '加熱並記錄', '畫圖'], hint: '' },
+  ] });
   if (props.items?.items?.properties?.prompt) return json({ items: [
     { prompt: '（假 AI）從數據可以推論出什麼？', multi: true, options: [{ text: '甘油升溫比水快', exclusive: false }, { text: '水的比熱較大', exclusive: false }, { text: '無法判斷', exclusive: true }] },
     { prompt: '（假 AI）結果符合預期嗎？', multi: false, options: [{ text: '符合', exclusive: false }, { text: '不符合', exclusive: false }, { text: '無法判斷', exclusive: true }] },
@@ -70,7 +80,7 @@ export function init() {
     };
     const ai = { hasKey: true, hasGemini: true, async create(body: unknown) { await new Promise(r => setTimeout(r, 800)); return fakeAi(body); } };
     ctx = () => ({ db, now: Date.now(), relay, ai });
-    // 預先建一個開放給 810 的「實驗 5-1」（範本：注意事項→數據紀錄→拍照（AI 批改）→推論→題目）
+    // 預先建一個開放給 810 的「實驗 5-1」（範本：注意事項→課前檢核→數據紀錄→拍照（AI 批改）→推論→題目）
     const T = 'teacher@' + DOMAIN;
     const id = await call(T, 'fromTemplate', { id: 'heat51' });
     const e = await call(T, 'getExpT', { expId: id });

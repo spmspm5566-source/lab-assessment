@@ -8,8 +8,9 @@ import { Editor, type EditExp } from './Editor.tsx';
 import { Grading } from './Grading.tsx';
 import { AiSettings } from './AiSettings.tsx';
 import { ReflectReport } from './ReflectReport.tsx';
+import { PrelabBoard } from './PrelabBoard.tsx';
 
-export interface ExpRow { expId: string; title: string; tag: string; status: string; classes: string[]; owner: string; mine: boolean; started: number; submitted: number; pending: number }
+export interface ExpRow { expId: string; title: string; tag: string; status: string; classes: string[]; owner: string; mine: boolean; started: number; submitted: number; pending: number; hasPrelab?: boolean }
 
 export function Teacher({ init, shell, onImpersonate }: { init: InitData; shell: (tabs: ReactNode, body: ReactNode) => ReactNode; onImpersonate: (id: string) => void }) {
   const [tab, setTab] = useState<'exp' | 'grade' | 'test' | 'ai'>('exp');
@@ -35,6 +36,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
   const [edit, setEdit] = useState<EditExp | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [reflect, setReflect] = useState<string | null>(null);
+  const [board, setBoard] = useState<string | null>(null);
   // 刪除成功就先從畫面拿掉（重新抓清單要等一下，刪有照片的實驗還要等雲端硬碟）
   const [gone, setGone] = useState<string[]>([]);
   const rows = (list.data || []).filter(e => !gone.includes(e.expId));
@@ -69,6 +71,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
                   <td>
                     <div className="flex flex-wrap gap-1">
                       <Btn small kind="ghost" onClick={() => open(e.expId)}>編輯</Btn>
+                      {e.hasPrelab && <Btn small kind="warn" onClick={() => setBoard(e.expId)}>👥 課前檢核</Btn>}
                       <Btn small kind="plain" onClick={() => setReflect(e.expId)}>🧠 推論</Btn>
                       {e.status === 'open'
                         ? <Btn small kind="plain" onClick={() => act(() => call('setStatus', { expId: e.expId, status: 'closed' }), '已關閉')}>關閉</Btn>
@@ -85,6 +88,7 @@ function Experiments({ onGrade }: { onGrade: (expId: string) => void }) {
       )}
       {progress && <Progress expId={progress} onClose={() => setProgress(null)} />}
       {reflect && <ReflectReport expId={reflect} onClose={() => setReflect(null)} />}
+      {board && <PrelabBoard expId={board} onClose={() => setBoard(null)} />}
     </Card>
   );
 }

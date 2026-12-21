@@ -4,8 +4,9 @@ import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.t
 import { Btn, Card, ErrorBox, Loading, Muted, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
 import { DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
 import type { ChartCfg } from '../charts.tsx';
+import { PrelabStep, type GroupView, type PrelabState } from './PrelabStep.tsx';
 
-interface ExpItem { expId: string; title: string; tag: string; description: string; open: boolean; total: number; done: number; state: string; score: number | null }
+interface ExpItem { expId: string; title: string; tag: string; description: string; open: boolean; preOnly?: boolean; openFrom?: string; total: number; done: number; state: string; score: number | null }
 
 export function StudentApp() {
   const [expId, setExpId] = useState<string | null>(null);
@@ -26,6 +27,7 @@ function MyExps({ onOpen }: { onOpen: (id: string) => void }) {
           <Card key={e.expId} className="mb-0 flex flex-col">
             <div className="flex flex-wrap items-center gap-2">
               <Tag color="blue">{e.tag || '實驗'}</Tag>
+              {e.preOnly && <Tag color="yellow">⏰ {(e.openFrom || '').replace('T', ' ')} 開放・可先做課前檢核</Tag>}
               {e.state === 'submitted' ? <Tag color="green">已送出 {e.score} 分</Tag> : e.state === 'in_progress' ? <Tag color="yellow">作答中 {e.done}/{e.total}</Tag> : <Tag>未開始</Tag>}
             </div>
             <h2 className="mt-2 text-lg font-bold">{e.title}</h2>
@@ -43,13 +45,14 @@ function MyExps({ onOpen }: { onOpen: (id: string) => void }) {
 interface Round { uploadId: string; round: number; uploadedAt: string; photoCount: number; status: string; aiMode: boolean; result: Grade | null; retake?: { message: string; items: { name: string; comment: string }[] } | null }
 interface PhotoState { rounds: Round[]; canUpload: boolean; replace: boolean; roundsLeft: number; reason: string }
 interface Step {
-  id: string; type: 'info' | 'quiz' | 'photo' | 'reflect' | 'data'; title: string; content: any;
+  id: string; type: 'info' | 'quiz' | 'photo' | 'reflect' | 'data' | 'prelab'; title: string; content: any;
+  prelab?: PrelabState;
   questions?: { id: string; stem: string; options: string[]; points: number }[];
   photo?: PhotoState;
   reflect?: ReflectState;
   data?: DataState;
 }
-interface Exp { expId: string; title: string; tag: string; description: string; unlockMode: string; open: boolean; steps: Step[]; doneStepIds: string[]; answers: Record<string, number>; submitted: boolean; result: any }
+interface Exp { expId: string; title: string; tag: string; description: string; unlockMode: string; open: boolean; openFrom?: string; group?: GroupView | null; steps: Step[]; doneStepIds: string[]; answers: Record<string, number>; submitted: boolean; result: any }
 
 function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
   const { toast, ask } = useUi();
@@ -74,7 +77,9 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
   if (!x) return <Loading />;
 
   const isDone = (s: Step) => x.doneStepIds.includes(s.id);
-  const unlocked = (i: number) => x.submitted || x.unlockMode === 'free' || x.steps.slice(0, i).every(isDone);
+  const pre = x.steps.findIndex(s => s.type === 'prelab');
+  // 課前檢核：整組通過前，後面的步驟一律鎖住（自由切換模式也一樣）
+  const unlocked = (i: number) => x.submitted || (!(pre >= 0 && i > pre && !isDone(x.steps[pre])) && (x.unlockMode === 'free' || x.steps.slice(0, i).every(isDone)));
   const next = (done: string[]) => {
     const i = cur as number;
     const n = x.steps.findIndex((s, k) => k > i && !done.includes(s.id));
@@ -101,7 +106,9 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
         <Tag color="blue">{x.tag || '實驗'}</Tag>
         <h2 className="mt-1 text-xl font-bold">🔬 {x.title}</h2>
         {x.description && <Muted>{x.description}</Muted>}
-        {!x.open && !x.submitted && <p className="mt-2 text-red-700">這個實驗目前沒有開放。</p>}
+        {!x.open && !x.submitted && (x.openFrom && pre >= 0
+          ? <p className="mt-2 text-amber-800">⏰ 實驗 {x.openFrom.replace('T', ' ')} 開放；開放前可以先看注意事項、完成課前檢核。</p>
+          : <p className="mt-2 text-red-700">這個實驗目前沒有開放。</p>)}
       </Card>
       <nav className="mb-3 flex gap-2 overflow-x-auto pb-1">
         {x.steps.map((s, i) => (
@@ -132,6 +139,9 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
           onNext={() => next(x.doneStepIds)} onSubmit={() => submitAll()} />}
         {st?.type === 'data' && <DataStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
           onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
+        {st?.type === 'prelab' && <PrelabStep key={st.id} st={st} no={cur as number} x={x} setBusy={setBusy} onNext={d => next(d)}
+          update={p => setX(v => v && { ...v, ...(p.group !== undefined ? { group: p.group } : {}), ...(p.doneStepIds ? { doneStepIds: p.doneStepIds } : {}),
+            steps: p.prelab ? v.steps.map(s => (s.id === st.id ? { ...s, prelab: p.prelab } : s)) : v.steps })} />}
         {st?.type === 'reflect' && <ReflectStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
           onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
       </Card>
