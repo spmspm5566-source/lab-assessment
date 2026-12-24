@@ -1,11 +1,14 @@
-// 學生：課前檢核（選擇／填空／排序）。全對才通過、可一直重答；同組都通過（老師標缺席的不算）才解鎖後面的步驟。
+// 學生：課前檢核（選擇／填空／排序／選器材／配物質與用量）。全對才通過、可一直重答；同組都通過（老師標缺席的不算）才解鎖後面的步驟。
 // 自己通過後顯示組員狀況，每 5 秒問一次，全組通過就可以開始實驗。
 import { useEffect, useRef, useState } from 'react';
 import { call } from '../api.ts';
+import { Pic } from '../pics.tsx';
 import { Btn, Select, cx, errMsg, useUi } from '../ui.tsx';
 
-export interface PaperQ { id: string; kind: 'single' | 'fill' | 'order'; stem: string; options?: { k: number; text: string }[]; items?: { id: string; text: string }[] }
-export interface PrelabState { paper: PaperQ[]; tries: number; passed: boolean; last: Record<string, any>; wrong: string[]; hints: Record<string, string> }
+interface Mix { item: string; amount: string | number; unit: string }
+const KIND_NOTE: Record<string, string> = { single: '單選', fill: '填空', order: '排序：用 ↑↓ 排成正確順序', equip: '點圖卡，可複選', mix: '每個容器都要選物質、填數字、選單位' };
+export interface PaperQ { id: string; kind: 'single' | 'fill' | 'order' | 'equip' | 'mix'; cups?: string[]; units?: string[]; stem: string; options?: { k: number; text: string }[]; items?: { id: string; text: string; pic?: string }[] }
+export interface PrelabState { paper: PaperQ[]; tries: number; passed: boolean; last: Record<string, any>; wrong: string[]; hints: Record<string, string>; notes?: Record<string, string> }
 export interface GroupView {
   group: string; source: string; canChoose: boolean; max: number; unlocked: boolean; passed: boolean; done: boolean;
   members: { name: string; seat: string; me: boolean; passed: boolean; absent: boolean }[];
@@ -29,6 +32,7 @@ export function PrelabStep({ st, no, x, update, setBusy, onNext }: {
   const done = x.doneStepIds.includes(st.id);
   const ro = x.submitted;
   const init = (p: PrelabState): Answers => Object.fromEntries(p.paper.map(q => [q.id,
+    q.kind === 'equip' ? p.last[q.id] || [] : q.kind === 'mix' ? q.cups!.map((_, i) => p.last[q.id]?.[i] || { item: '', amount: '', unit: '' }) :
     q.kind === 'order' ? (Array.isArray(p.last[q.id]) ? p.last[q.id] : q.items!.map(o => o.id)) : p.last[q.id] ?? (q.kind === 'fill' ? '' : undefined)]));
   const [ans, setAns] = useState<Answers>(() => init(ps));
   const top = useRef<HTMLDivElement>(null);
@@ -56,8 +60,10 @@ export function PrelabStep({ st, no, x, update, setBusy, onNext }: {
     [arr[i], arr[j]] = [arr[j], arr[i]];
     setA(q.id, arr);
   };
+  const blank = (q: PaperQ) => q.kind === 'fill' ? !String(ans[q.id] || '').trim() : q.kind === 'equip' ? !ans[q.id].length
+    : q.kind === 'mix' ? (ans[q.id] as Mix[]).some(c => !c.item || String(c.amount).trim() === '' || !Number.isFinite(Number(c.amount)) || !c.unit) : ans[q.id] === undefined;
   const submit = async () => {
-    const missing = ps.paper.map((q, i) => (q.kind === 'fill' ? !String(ans[q.id] || '').trim() : ans[q.id] === undefined) ? i + 1 : 0).filter(Boolean);
+    const missing = ps.paper.map((q, i) => blank(q) ? i + 1 : 0).filter(Boolean);
     if (missing.length) return toast('還有第 ' + missing.join('、') + ' 題沒作答');
     setBusy('批改中…');
     try {
@@ -100,7 +106,7 @@ export function PrelabStep({ st, no, x, update, setBusy, onNext }: {
         {ps.paper.map((q, j) => (
           <div key={q.id} className={cx('my-4 rounded-xl border p-3', wrong.has(q.id) ? 'border-red-300 bg-red-50/50' : 'border-transparent')}>
             <div className="stem mb-2 font-medium">{j + 1}. {q.stem}
-              <span className="ml-1 text-sm font-normal text-muted">（{q.kind === 'single' ? '單選' : q.kind === 'fill' ? '填空' : '排序：用 ↑↓ 排成正確順序'}）</span></div>
+              <span className="ml-1 text-sm font-normal text-muted">（{KIND_NOTE[q.kind]}）</span></div>
             {q.kind === 'single' && (
               <div className="grid gap-2">
                 {q.options!.map(o => {
@@ -121,22 +127,74 @@ export function PrelabStep({ st, no, x, update, setBusy, onNext }: {
             )}
             {q.kind === 'order' && (
               <ol className="grid gap-2">
-                {(ans[q.id] as string[]).map((id, i, arr) => (
+                {(ans[q.id] as string[]).map((id, i, arr) => {
+                  const pic = q.items!.find(o => o.id === id)?.pic || '';
+                  return (
                   <li key={id} className="flex min-h-12 items-center gap-2 rounded-xl border border-line bg-white px-2 py-1">
                     <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-slate-100 text-sm font-bold">{i + 1}</span>
-                    <span className="flex-1">{q.items!.find(o => o.id === id)?.text}</span>
-                    <Btn small kind="plain" disabled={ro || i === 0} aria-label="往上" onClick={() => move(q, i, -1)}>↑</Btn>
-                    <Btn small kind="plain" disabled={ro || i === arr.length - 1} aria-label="往下" onClick={() => move(q, i, 1)}>↓</Btn>
+                    {/* 有圖時手機排成圖在上、文字在下，按鈕直放，文字才不會被擠成一直條 */}
+                    <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
+                      <Pic id={pic} className="w-32 shrink-0" />
+                      <span>{q.items!.find(o => o.id === id)?.text}</span>
+                    </div>
+                    <div className={cx('flex shrink-0 gap-2', pic && 'flex-col sm:flex-row')}>
+                      <Btn small kind="plain" disabled={ro || i === 0} aria-label="往上" onClick={() => move(q, i, -1)}>↑</Btn>
+                      <Btn small kind="plain" disabled={ro || i === arr.length - 1} aria-label="往下" onClick={() => move(q, i, 1)}>↓</Btn>
+                    </div>
                   </li>
-                ))}
+                  );
+                })}
               </ol>
             )}
-            {wrong.has(q.id) && <p className="mt-2 text-sm text-red-800">❌ 這題要再想想{ps.hints[q.id] && <>　💡 {ps.hints[q.id]}</>}</p>}
+            {q.kind === 'equip' && <>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-5">
+                {q.items!.map(o => {
+                  const on = ans[q.id].includes(o.id);
+                  return <PicCard key={o.id} text={o.text} pic={o.pic} on={on} multi disabled={ro} onClick={() => setA(q.id, on ? ans[q.id].filter((v: string) => v !== o.id) : [...ans[q.id], o.id])} />;
+                })}
+              </div>
+              <p className="mt-1 text-sm text-muted">已選 {ans[q.id].length} 樣</p>
+            </>}
+            {q.kind === 'mix' && (
+              <div className="grid gap-3 md:grid-cols-2">
+                {q.cups!.map((name, i) => {
+                  const c: Mix = ans[q.id][i];
+                  const set = (p: Partial<Mix>) => setA(q.id, ans[q.id].map((v: Mix, k: number) => (k === i ? { ...v, ...p } : v)));
+                  return (
+                    <fieldset key={name} className="min-w-0 rounded-xl border border-line bg-white p-3">
+                      <legend className="px-1 font-bold">{name}</legend>
+                      <div className="grid grid-cols-4 gap-1.5">{q.items!.map(o => <PicCard key={o.id} text={o.text} pic={o.pic} on={c.item === o.id} disabled={ro} onClick={() => set({ item: o.id })} />)}</div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <input inputMode="decimal" aria-label={name + '的用量'} placeholder="用量" maxLength={8} disabled={ro} value={c.amount} onChange={e => set({ amount: e.target.value })}
+                          className="min-h-11 w-24 rounded-xl border border-slate-300 bg-white px-3" />
+                        {q.units!.map(u => (
+                          <button key={u} type="button" disabled={ro} aria-pressed={c.unit === u} aria-label={name + '的單位 ' + u} onClick={() => set({ unit: u })}
+                            className={cx('min-h-11 min-w-14 rounded-xl border px-3', c.unit === u ? 'border-brand bg-brand text-white' : 'border-line bg-white hover:bg-slate-50')}>{u}</button>
+                        ))}
+                      </div>
+                    </fieldset>
+                  );
+                })}
+              </div>
+            )}
+            {wrong.has(q.id) && <p className="mt-2 text-sm text-red-800">❌ 這題要再想想{ps.notes?.[q.id] && <b>：{ps.notes[q.id]}</b>}{ps.hints[q.id] && <>　💡 {ps.hints[q.id]}</>}</p>}
           </div>
         ))}
         {!ro && <Btn className="w-full" onClick={submit}>送出檢核 ✅</Btn>}
       </>}
     </div>
+  );
+}
+
+/** 圖卡：有圖顯示圖＋名稱，沒有圖就只顯示名稱 */
+function PicCard({ text, pic, on, multi, disabled, onClick }: { text: string; pic?: string; on: boolean; multi?: boolean; disabled: boolean; onClick: () => void }) {
+  return (
+    <button type="button" aria-pressed={on} disabled={disabled} onClick={onClick}
+      className={cx('relative flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border-2 p-1.5 text-center text-sm leading-tight', on ? 'border-brand bg-brand-soft font-bold text-brand' : 'border-line bg-white hover:bg-slate-50')}>
+      <Pic id={pic || ''} className="w-full max-w-28" />
+      <span className="break-words">{text}</span>
+      {on && <span aria-hidden className={cx('absolute right-1 top-1 grid h-5 w-5 place-items-center bg-brand text-xs text-white', multi ? 'rounded' : 'rounded-full')}>✓</span>}
+    </button>
   );
 }
 

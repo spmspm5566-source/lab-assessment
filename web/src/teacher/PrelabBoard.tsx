@@ -16,7 +16,7 @@ interface Board {
   ungrouped: Member[];
   questions: { no: number; id: string; kind: string; stem: string; wrongStudents: number; wrongTotal: number }[];
 }
-const KIND: Record<string, string> = { single: '單選', fill: '填空', order: '排序' };
+const KIND: Record<string, string> = { single: '單選', fill: '填空', order: '排序', equip: '選器材', mix: '配物質' };
 const SOURCE: Record<string, string> = { quest: '闖關分組', self: '學生自選', teacher: '老師指定' };
 
 export function PrelabBoard({ expId, onClose }: { expId: string; onClose: () => void }) {

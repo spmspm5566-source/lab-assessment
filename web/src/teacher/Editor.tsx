@@ -5,7 +5,7 @@ import { Btn, Card, Input, Muted, Select, cx, errMsg, useLoad, useUi } from '../
 import { AiBox, GradeBox, LETTERS, LineChart, MODE_TEXT, STRICT_TEXT, type AiResult } from '../lab.tsx';
 import { blankQuestion } from './Teacher.tsx';
 import { PALETTE } from '../charts.tsx';
-import { Flow, Pic, PIC_OPTIONS } from '../pics.tsx';
+import { Flow, Pic, PIC_OPTIONS, TOOL_OPTIONS } from '../pics.tsx';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface EditExp {
@@ -38,7 +38,9 @@ const blankPrelab = () => ({ type: 'prelab', title: '課前檢核', content: {
   ] } });
 const blankDiagnose = () => ({ type: 'diagnose', title: 'AI 老師診斷', content: { intro: '請 AI 老師看看你的數據、紀錄和關係圖：哪裡做得正確、哪些點比較可疑、可能是什麼原因。做實驗有誤差很正常，重點是找出原因，不是把數字改漂亮。' } });
 const blankPQ = (kind: string) => kind === 'single' ? { kind, stem: '', options: ['', '', '', ''], answer: -1, hint: '' }
-  : kind === 'fill' ? { kind, stem: '', accepts: [''], hint: '' } : { kind, stem: '', items: [{ text: '' }, { text: '' }, { text: '' }], hint: '' };
+  : kind === 'fill' ? { kind, stem: '', accepts: [''], hint: '' }
+  : kind === 'equip' ? { kind, stem: '做這個實驗需要哪些器材？把需要的全部選起來。', items: [], hint: '' }
+  : kind === 'mix' ? { kind, stem: '每個容器各要放什麼？放多少？', items: [], cups: [{ name: '燒杯一', item: -1, amount: '', unit: 'g' }], swap: true, hint: '' } : { kind, stem: '', items: [{ text: '' }, { text: '' }, { text: '' }], hint: '' };
 const blankChart = () => ({ title: '', xLabel: '', yLabel: '', x: [0, 1, 2, 3, 4], series: [{ name: '', values: [null, null, null, null, null], color: PALETTE[0] }] });
 const blankData = () => ({ type: 'data', title: '數據紀錄', content: { delta: false, deltaLabel: '',
   intro: '把實驗量到的數據填進表格，下方會馬上畫出折線圖和趨勢圖。每一格都填完才能前往下一步。',
@@ -301,18 +303,21 @@ function PrelabEditor({ st, i, exp, setStep }: { st: any; i: number; exp: EditEx
   const setC = (f: (c: any) => void) => setStep(s => { f(s.content); return s; });
   const setQ = (j: number, f: (q: any) => void) => setC(cc => { f(cc.questions[j]); });
   const draft = async () => {
-    const plan = KIND.map(k => [k.label, c.questions.filter((q: any) => q.kind === k.value).length] as const).filter(x => x[1]).map(x => `${x[0]} ${x[1]} 題`).join('、');
-    if (!await ask(`請 AI 照下面每一題目前的題型重新出題（${plan}）？會取代目前的題目內容（用 1 次 AI 額度）。`, '產生')) return;
+    const isPic = (q: any) => q.kind === 'equip' || q.kind === 'mix' || (q.kind === 'order' && q.items.some((o: any) => o.pic));
+    const words = c.questions.filter((q: any) => !isPic(q));
+    if (!words.length) return toast('AI 只能出文字題，圖形題要自己設定');
+    const plan = KIND.map(k => [k.label, words.filter((q: any) => q.kind === k.value).length] as const).filter(x => x[1]).map(x => `${x[0]} ${x[1]} 題`).join('、');
+    if (!await ask(`請 AI 照下面每一題目前的題型重新出題（${plan}）？會取代這些題目的內容${words.length < c.questions.length ? '，圖形題保持不變' : ''}（用 1 次 AI 額度）。`, '產生')) return;
     setDrafting(true);
     try {
       const qs = await call<any[]>('prelabDraft', { exp });
-      const kept = qs.map((q, k) => (q.kept ? k + 1 : 0)).filter(Boolean);
+      const kept = qs.map((q, k) => (q.kept === true ? k + 1 : 0)).filter(Boolean);
       setC(cc => { qs.forEach(q => { delete q.kept; }); cc.questions = qs; });
       toast(kept.length ? `第 ${kept.join('、')} 題 AI 沒出好，保留原本的；其他題已更新，請檢查後再儲存` : '已產生草稿，請檢查答案後再儲存');
     }
     catch (x) { toast(errMsg(x)); } finally { setDrafting(false); }
   };
-  const KIND = [{ value: 'single', label: '單選' }, { value: 'fill', label: '填空' }, { value: 'order', label: '排序' }];
+  const KIND = [{ value: 'single', label: '單選' }, { value: 'fill', label: '填空' }, { value: 'order', label: '排序' }, { value: 'equip', label: '選器材' }, { value: 'mix', label: '配物質與用量' }];
   return <>
     <Muted className="mt-1">學生全部答對才通過（可一直重答，答錯會標出錯題和提示，重答時題目與選項重新打亂）；同組的人都通過，後面的步驟才會解鎖。不計分。實驗「開放」但還沒到開放時間時，學生也可以先做。老師在實驗清單的「👥 課前檢核」監看、核可、標缺席。</Muted>
     <label className={label}>頁首說明（顯示給學生）</label>
@@ -323,12 +328,12 @@ function PrelabEditor({ st, i, exp, setStep }: { st: any; i: number; exp: EditEx
     </div>
     <div className="mt-3 flex flex-wrap items-center gap-2">
       <Btn small kind="plain" disabled={drafting} onClick={draft}>{drafting ? '🤖 AI 產生中，約 10～30 秒…' : '🤖 AI 產生題目草稿（用 1 次額度）'}</Btn>
-      <span className="text-sm text-muted">AI 會照下面每一題的題型和題數出題；想換題型，先改該題的選單（例如填空改單選）再按</span>
+      <span className="text-sm text-muted">AI 會照下面每一題的題型和題數出題；想換題型，先改該題的選單（例如填空改單選）再按。圖形題（選器材、配物質、有圖的排序）不會動</span>
     </div>
     {c.questions.map((q: any, j: number) => (
       <div key={q.id || 'p' + j} className="mt-4 rounded-xl border border-line p-3">
         <div className="flex flex-wrap items-center gap-2"><b>第 {j + 1} 題</b>
-          <Select value={q.kind} onChange={v => setC(cc => { cc.questions[j] = { ...blankPQ(v), stem: q.stem, hint: q.hint }; })} options={KIND} />
+          <Select value={q.kind} onChange={v => setC(cc => { cc.questions[j] = { ...blankPQ(v), ...(q.stem ? { stem: q.stem } : {}), hint: q.hint }; })} options={KIND} />
           <Btn small kind="danger" className="ml-auto" onClick={() => (c.questions.length <= 1 ? toast('至少要有一題') : setC(cc => { cc.questions.splice(j, 1); }))}>刪除此題</Btn></div>
         <label className={label}>題目{q.kind === 'fill' && '（空格用「＿＿＿＿」表示）'}</label>
         <textarea className={area} rows={2} value={q.stem} onChange={x => setQ(j, qq => { qq.stem = x.target.value; })} />
@@ -351,9 +356,11 @@ function PrelabEditor({ st, i, exp, setStep }: { st: any; i: number; exp: EditEx
         {q.kind === 'order' && <>
           <label className={label}>項目（照「正確順序」由上往下排；學生看到的會打亂）</label>
           {q.items.map((o: any, k: number) => (
-            <div key={o.id || k} className="mb-2 flex items-center gap-2">
+            <div key={o.id || k} className="mb-2 flex flex-wrap items-center gap-2 sm:flex-nowrap">
               <span className="w-6 text-right font-bold">{k + 1}.</span>
-              <Input value={o.text} onChange={x => setQ(j, qq => { qq.items[k].text = x.target.value; })} />
+              <Pic id={o.pic || ''} className="w-14 shrink-0" />
+              <div className="w-32 shrink-0"><Select className="w-full" value={o.pic || ''} onChange={v => setQ(j, qq => { qq.items[k].pic = v; })} options={PIC_OPTIONS} /></div>
+              <div className="min-w-40 flex-1"><Input value={o.text} onChange={x => setQ(j, qq => { qq.items[k].text = x.target.value; })} /></div>
               <Btn small kind="plain" disabled={k === 0} onClick={() => setQ(j, qq => { qq.items.splice(k - 1, 0, qq.items.splice(k, 1)[0]); })}>↑</Btn>
               <Btn small kind="plain" disabled={k === q.items.length - 1} onClick={() => setQ(j, qq => { qq.items.splice(k + 1, 0, qq.items.splice(k, 1)[0]); })}>↓</Btn>
               {q.items.length > 3 && <Btn small kind="plain" onClick={() => setQ(j, qq => { qq.items.splice(k, 1); })}>✕</Btn>}
@@ -361,6 +368,8 @@ function PrelabEditor({ st, i, exp, setStep }: { st: any; i: number; exp: EditEx
           ))}
           {q.items.length < 8 && <Btn small kind="plain" onClick={() => setQ(j, qq => { qq.items.push({ text: '' }); })}>＋ 項目</Btn>}
         </>}
+        {(q.kind === 'equip' || q.kind === 'mix') && <CardsEditor q={q} set={f => setQ(j, f)} />}
+        {q.kind === 'mix' && <CupsEditor q={q} set={f => setQ(j, f)} />}
         <label className={label}>答錯時的提示（不要直接給答案，選填）</label>
         <Input value={q.hint || ''} onChange={x => setQ(j, qq => { qq.hint = x.target.value; })} placeholder="看看注意事項的「實驗流程」" />
       </div>
@@ -368,6 +377,50 @@ function PrelabEditor({ st, i, exp, setStep }: { st: any; i: number; exp: EditEx
     {c.questions.length < 20 && <div className="mt-3 flex flex-wrap gap-2">
       {KIND.map(k => <Btn key={k.value} kind="ghost" onClick={() => setC(cc => { cc.questions.push(blankPQ(k.value)); })}>＋ {k.label}題</Btn>)}
     </div>}
+  </>;
+}
+
+/** 圖卡清單（選器材的器材、配物質的物質）：從圖庫加或自己打名稱 */
+function CardsEditor({ q, set }: { q: any; set: (f: (q: any) => void) => void }) {
+  const equip = q.kind === 'equip', what = equip ? '器材' : '物質', max = equip ? 20 : 8;
+  const add = (o: object) => set(qq => { if (qq.items.length < max) qq.items.push({ ...o, ...(equip ? { need: true } : {}) }); });
+  // 容器用索引記物質，刪掉一個後面的要往前移
+  const remove = (k: number) => set(qq => { qq.items.splice(k, 1); (qq.cups || []).forEach((c: any) => { if (c.item === k) c.item = -1; else if (c.item > k) c.item--; }); });
+  return <>
+    <label className={label}>{equip ? '器材（勾「需要」的是答案，也要放幾樣不需要的）' : '可以選的物質（也放幾種不需要的）'}</label>
+    <div className="grid gap-2 sm:grid-cols-2">
+      {q.items.map((o: any, k: number) => (
+        <div key={o.id || k} className="flex items-center gap-2 rounded-xl bg-slate-50 p-2">
+          <div className="w-14 shrink-0"><Pic id={o.pic || ''} className="w-full rounded bg-white" /></div>
+          <Input value={o.text} placeholder="名稱" onChange={x => set(qq => { qq.items[k].text = x.target.value; })} />
+          {equip && <label className="flex shrink-0 items-center gap-1 text-sm"><input type="checkbox" className="h-5 w-5" checked={!!o.need} onChange={x => set(qq => { qq.items[k].need = x.target.checked; })} /> 需要</label>}
+          <Btn small kind="plain" aria-label={'刪除' + (o.text || what)} onClick={() => remove(k)}>✕</Btn>
+        </div>
+      ))}
+    </div>
+    {q.items.length < max && <div className="mt-2 flex flex-wrap items-center gap-2">
+      <Select value="" onChange={v => { const t = TOOL_OPTIONS.find(p => p.value === v); if (t) add({ pic: v, text: t.label }); }}
+        options={[{ value: '', label: `＋ 從圖庫加${what}…` }, ...TOOL_OPTIONS.filter(p => !q.items.some((o: any) => o.pic === p.value))]} />
+      <Btn small kind="plain" onClick={() => add({ pic: '', text: '' })}>＋ 自己打名稱（沒有圖）</Btn>
+    </div>}
+  </>;
+}
+
+/** 配物質的答案：每個容器放什麼、多少、什麼單位 */
+function CupsEditor({ q, set }: { q: any; set: (f: (q: any) => void) => void }) {
+  return <>
+    <label className={label}>正確答案（每個容器放什麼、放多少）</label>
+    {q.cups.map((c: any, k: number) => (
+      <div key={k} className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="w-28 shrink-0"><Input aria-label="容器名稱" value={c.name} placeholder="燒杯一" onChange={x => set(qq => { qq.cups[k].name = x.target.value; })} /></div>
+        <Select value={String(c.item)} onChange={v => set(qq => { qq.cups[k].item = Number(v); })} options={[{ value: '-1', label: '選物質…' }, ...q.items.map((o: any, i: number) => ({ value: String(i), label: o.text || `第 ${i + 1} 種` }))]} />
+        <div className="w-24 shrink-0"><Input aria-label="用量" inputMode="decimal" value={c.amount} placeholder="用量" onChange={x => set(qq => { qq.cups[k].amount = x.target.value; })} /></div>
+        <Select value={c.unit} onChange={v => set(qq => { qq.cups[k].unit = v; })} options={['g', 'mL'].map(u => ({ value: u, label: u }))} />
+        {q.cups.length > 1 && <Btn small kind="plain" aria-label={'刪除' + (c.name || '容器')} onClick={() => set(qq => { qq.cups.splice(k, 1); })}>✕</Btn>}
+      </div>
+    ))}
+    {q.cups.length < 4 && <Btn small kind="plain" onClick={() => set(qq => { qq.cups.push({ name: '燒杯' + '一二三四'[qq.cups.length], item: -1, amount: '', unit: 'g' }); })}>＋ 容器</Btn>}
+    {q.cups.length > 1 && <label className="mt-2 flex items-center gap-2"><input type="checkbox" className="h-5 w-5 shrink-0" checked={q.swap !== false} onChange={x => set(qq => { qq.swap = x.target.checked; })} /> 容器對調也算對（例如燒杯一、二的內容互換）</label>}
   </>;
 }
 
