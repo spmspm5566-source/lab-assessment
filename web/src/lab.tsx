@@ -1,6 +1,7 @@
 // 實驗評量共用：型別、圖表（charts.tsx）、批改結果、AI 建議框、照片檢視、標籤
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { cx, errMsg, Modal, Btn, Loading } from './ui.tsx';
+import type { ChartCfg } from './charts.tsx';
 
 export const LETTERS = 'ABCDEF';
 export interface Chart { title: string; xLabel: string; yLabel: string; x: number[]; series: { name: string; values: number[]; color: string }[] }
@@ -11,6 +12,16 @@ export interface AiOther { model: string; score: number; max: number; confidence
 export interface AiCheck { kind?: 'cross' | 'same' | 'single'; agree: boolean; ratio: number; note?: string; other?: AiOther | null }
 export interface AiResult { ok: boolean; error?: string; model?: string; items?: GradeItem[]; summary?: string; overall?: string; confidence?: number; score?: number; max?: number; review?: boolean; reasons?: string[]; check?: AiCheck }
 export interface Student { key: string; cls: string; seat: string; name: string }
+/** 數據步驟的一份數據（values[資料線][X 點]） */
+export interface DataGrid { x: number[]; values: (number | null)[][]; deltas: (number | null)[][] }
+/** AI 老師診斷：每次診斷存下當時的數據、程式找到的可疑點、AI 的說明 */
+export interface DiagnoseRun {
+  at: string; by: string; data: DataGrid; suspects: { series: number; i: number; text: string }[]; error: string; from: { kind: string; reason: string } | null;
+  ai: { good: string[]; points: { no: number; say: string; factors: string[] }[]; graph: { ok: boolean; text: string }[]; question: string; overall: string } | null;
+}
+export interface DiagnoseState {
+  runs: DiagnoseRun[]; revise: { kind: string; reason: string; at: string; by: string } | null; explain: { missed: string; variable: string } | null; finished: boolean; runsLeft: number;
+}
 export interface Me { email: string; isTeacher: boolean; isOwner: boolean; teacherName: string; impersonating: boolean; student: Student | null }
 
 export const MODE_TEXT: Record<string, string> = { manual: '人工批改', ai: 'AI 立即批改（沒把握才給老師）', ai_review: 'AI 初評＋老師覆核' };
@@ -30,6 +41,23 @@ export const GradeTag = ({ s }: { s: string }) => s === 'pending' ? <Tag color="
 
 // ---------- 折線圖：見 charts.tsx ----------
 export { LineChart, DataCharts, CompareChart } from './charts.tsx';
+
+/** 學生數據小表格（老師對照手繪圖、看每一版數據）；mark＝要標出來的格子 */
+export function DataTable({ cfg, deltaLabel, mark }: { cfg: ChartCfg; deltaLabel?: string; mark?: (k: number, i: number) => boolean }) {
+  return (
+    <div className="mt-2 overflow-x-auto">
+      <table className="text-sm">
+        <thead><tr><th className="border border-line bg-white px-2 py-1">{cfg.xLabel || 'X'}</th>{cfg.x.map((v, i) => <th key={i} className="border border-line bg-white px-2 py-1">{v}</th>)}</tr></thead>
+        <tbody>{cfg.series.map((s, k) => (
+          <Fragment key={k}>
+            <tr><td className="border border-line px-2 py-1 font-bold" style={{ color: s.color }}>{s.name}</td>{cfg.x.map((_, i) => <td key={i} className={cx('border border-line px-2 py-1 text-center', mark?.(k, i) && 'bg-amber-200 font-bold text-red-700')}>{s.values[i] ?? '—'}</td>)}</tr>
+            {deltaLabel && <tr><td className="border border-line px-2 py-1 text-xs" style={{ color: s.color }}>{s.name} {deltaLabel}</td>{cfg.x.map((_, i) => <td key={i} className="border border-line bg-amber-50/60 px-2 py-1 text-center">{s.deltas?.[i] ?? '—'}</td>)}</tr>}
+          </Fragment>
+        ))}</tbody>
+      </table>
+    </div>
+  );
+}
 
 // ---------- 批改結果 ----------
 export function GradeBox({ g }: { g: Grade | null | undefined }) {

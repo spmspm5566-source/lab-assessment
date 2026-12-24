@@ -13,7 +13,7 @@ export interface EditExp {
   classes: string[]; config: any; steps: any[]; hasAttempts?: boolean;
 }
 
-const STEP_NAME: Record<string, string> = { info: '📄 說明頁', prelab: '✅ 課前檢核', data: '📊 數據紀錄', quiz: '📝 題目頁', photo: '📷 照片上傳', reflect: '🧠 實驗推論' };
+const STEP_NAME: Record<string, string> = { info: '📄 說明頁', prelab: '✅ 課前檢核', data: '📊 數據紀錄', quiz: '📝 題目頁', photo: '📷 照片上傳', reflect: '🧠 實驗推論', diagnose: '🩺 AI 老師診斷' };
 const blankRubric = () => ({ name: '', check: '', points: 1 });
 const blankPhoto = () => ({ type: 'photo', title: '拍照上傳紀錄', content: { prompt: '請把整張紀錄頁拍清楚：資料直的長就直拍，橫的寬就橫拍；字要清楚、不要反光。', photoCount: 1, maxRetries: 1, gradingMode: 'manual', strictness: 'normal', referenceData: '', rubric: [blankRubric()] } });
 const ex = (text: string) => ({ text, exclusive: true });
@@ -36,6 +36,7 @@ const blankPrelab = () => ({ type: 'prelab', title: '課前檢核', content: {
     { kind: 'order', stem: '請把實驗步驟排成正確的順序。', items: [{ text: '' }, { text: '' }, { text: '' }, { text: '' }], hint: '' },
     { kind: 'single', stem: '這個實驗要記錄什麼數據？', options: ['', '', '', ''], answer: -1, hint: '看注意事項的紀錄方式。' },
   ] } });
+const blankDiagnose = () => ({ type: 'diagnose', title: 'AI 老師診斷', content: { intro: '請 AI 老師看看你的數據、紀錄和關係圖：哪裡做得正確、哪些點比較可疑、可能是什麼原因。做實驗有誤差很正常，重點是找出原因，不是把數字改漂亮。' } });
 const blankPQ = (kind: string) => kind === 'single' ? { kind, stem: '', options: ['', '', '', ''], answer: -1, hint: '' }
   : kind === 'fill' ? { kind, stem: '', accepts: [''], hint: '' } : { kind, stem: '', items: [{ text: '' }, { text: '' }, { text: '' }], hint: '' };
 const blankChart = () => ({ title: '', xLabel: '', yLabel: '', x: [0, 1, 2, 3, 4], series: [{ name: '', values: [null, null, null, null, null], color: PALETTE[0] }] });
@@ -66,9 +67,15 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
   const set = (patch: Partial<EditExp>) => setE(v => ({ ...v, ...patch }));
   const setStep = (i: number, f: (st: any) => any) => setE(v => ({ ...v, steps: v.steps.map((s, k) => (k === i ? f(structuredClone(s)) : s)) }));
   const move = (i: number, d: number) => setE(v => { const s = [...v.steps]; s.splice(i + d, 0, s.splice(i, 1)[0]); return { ...v, steps: s }; });
-  const addStep = (type: string) => (type === 'prelab' && e.steps.some(s => s.type === 'prelab')) ? toast('課前檢核每個實驗只能有一個') : setE(v => {
+  const addStep = (type: string) => type === 'diagnose' && !e.steps.some(s => s.type === 'data') ? toast('要先有「數據紀錄」步驟，AI 老師才有數據可以看') : (type === 'prelab' && e.steps.some(s => s.type === 'prelab')) ? toast('課前檢核每個實驗只能有一個') : setE(v => {
     const n = v.steps.filter(s => s.type === type).length + 1;
     if (type === 'prelab') { const k = v.steps.findIndex(s => s.type !== 'info'); const steps = [...v.steps]; steps.splice(k < 0 ? steps.length : k, 0, blankPrelab()); return { ...v, steps }; }
+    if (type === 'diagnose') {
+      // 放在還沒有診斷的數據紀錄後面：有手繪圖就排在手繪圖之後
+      const steps = [...v.steps], d = steps.findLastIndex(s => s.type === 'data'), g = steps.findLastIndex(s => s.type === 'photo' && s.content.compare);
+      steps.splice(Math.max(d, g) + 1, 0, blankDiagnose());
+      return { ...v, steps };
+    }
     const st = type === 'info' ? { type: 'info', title: '說明', content: { text: '' } } : type === 'photo' ? blankPhoto() : type === 'reflect' ? blankReflect() : type === 'data' ? blankData()
       : { type: 'quiz', title: `題目（第 ${n} 頁）`, content: { intro: '', chart: null }, questions: [blankQuestion()] };
     return { ...v, steps: [...v.steps, st] };
@@ -80,6 +87,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
       if (ch && (!ch.x.every(num) || ch.series.some((s: any) => ch.x.some((_: unknown, i: number) => !num(s.values[i]))))) return toast(`「${st.title}」的參考圖還有空格或不是數字的值`);
       if (st.type === 'info' && st.content.cards?.some((c: any) => !c.text.trim())) return toast(`「${st.title}」的流程圖有一格沒寫說明`);
       if (st.type === 'photo' && st.content.compare && !e.steps.slice(0, e.steps.indexOf(st)).some(s => s.type === 'data')) return toast(`「${st.title}」是手繪關係圖，前面要有「數據紀錄」步驟`);
+      if (st.type === 'diagnose' && !e.steps.slice(0, e.steps.indexOf(st)).some(s => s.type === 'data')) return toast(`「${st.title}」要放在「數據紀錄」後面`);
       if (st.type === 'data' && !st.content.x.every(num)) return toast(`「${st.title}」的 X 軸還有空格`);
       if (st.type === 'data' && st.content.series.some((s: any) => !s.name.trim())) return toast(`「${st.title}」有資料線沒寫名稱`);
     }
@@ -131,7 +139,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
       </Card>
 
       {e.steps.map((st, i) => (
-        <Card key={st.id || 'new' + i} className={cx('border-l-4', st.type === 'info' ? 'border-amber-400' : st.type === 'quiz' ? 'border-blue-400' : st.type === 'reflect' ? 'border-purple-400' : st.type === 'prelab' ? 'border-rose-400' : st.type === 'data' ? 'border-sky-400' : 'border-green-500')}
+        <Card key={st.id || 'new' + i} className={cx('border-l-4', st.type === 'info' ? 'border-amber-400' : st.type === 'quiz' ? 'border-blue-400' : st.type === 'reflect' ? 'border-purple-400' : st.type === 'diagnose' ? 'border-teal-500' : st.type === 'prelab' ? 'border-rose-400' : st.type === 'data' ? 'border-sky-400' : 'border-green-500')}
           title={`步驟 ${i}｜${STEP_NAME[st.type]}`}
           right={<div className="flex gap-1">
             <Btn small kind="plain" disabled={i === 0} onClick={() => move(i, -1)}>↑</Btn>
@@ -143,6 +151,11 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
           {st.type === 'quiz' && <QuizEditor st={st} i={i} setStep={f => setStep(i, f)} />}
           {st.type === 'photo' && <PhotoEditor st={st} setStep={f => setStep(i, f)} />}
           {st.type === 'data' && <DataEditor st={st} setStep={f => setStep(i, f)} />}
+          {st.type === 'diagnose' && <>
+            <label className={label}>頁首說明（顯示給學生）</label>
+            <textarea className={area} rows={3} value={st.content.intro} onChange={x => setStep(i, s => ({ ...s, content: { ...s.content, intro: x.target.value } }))} />
+            <Muted className="mt-1">不計分。放在「數據紀錄」和手繪圖後面。系統先用趨勢線找出可疑的點，AI 老師說明哪裡正確、可能的原因。有可疑點時學生要三選一：更正抄錯或算錯的數字、重做實驗、時間不夠寫說明（必填）；最多診斷 3 次（每次用 1 次 AI 額度）。學生上傳手繪圖後數據就鎖住，要寫原因才能改，每一版數據都會留給你看（實驗清單的「🩺 診斷」）。數據紀錄設成整組交時，診斷也是整組一份。</Muted>
+          </>}
           {st.type === 'reflect' && <ReflectEditor st={st} exp={e} setStep={f => setStep(i, f)} />}
           {st.type === 'prelab' && <PrelabEditor st={st} i={i} exp={e} setStep={f => setStep(i, f)} />}
         </Card>
@@ -153,6 +166,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
         <Btn kind="ghost" onClick={() => addStep('data')}>＋ 數據紀錄</Btn>
         <Btn kind="ghost" onClick={() => addStep('quiz')}>＋ 題目頁</Btn>
         <Btn kind="ghost" onClick={() => addStep('photo')}>＋ 照片上傳</Btn>
+        <Btn kind="ghost" onClick={() => addStep('diagnose')}>＋ AI 老師診斷</Btn>
         <Btn kind="ghost" onClick={() => addStep('reflect')}>＋ 實驗推論</Btn>
         <Btn className="ml-auto" disabled={saving} onClick={save}>💾 儲存</Btn>
       </div>

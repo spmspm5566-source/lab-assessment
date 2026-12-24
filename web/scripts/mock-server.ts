@@ -31,6 +31,9 @@ function fakeAi(body: any) {
   const props = body.output_config?.format?.schema?.properties || {};
   const json = (x: unknown) => ({ model: body.model, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(x) }], usage: { input_tokens: 800, output_tokens: 150 } });
   if (props.feedback) return json({ feedback: '（假 AI）你的圖中沙拉油那條線比較陡，推論和數據一致，很好！誤差原因可以再對照一下：你的水在 90 秒那點偏低，可能是讀數時間延遲。' });
+  // AI 老師診斷：照可疑點的數目回
+  if (props.graph) return json({ good: ['（假 AI）甘油的點都很靠近直線，讀數很穩定。'], points: [...String(body.messages[0].content.at(-1).text).matchAll(/^(\d+)\. .*偏[高低]$/gm)].map(m => ({ no: Number(m[1]), say: '（假 AI）回想一下，讀這一點的時候發生了什麼事？', factors: ['溫度計碰到杯底', '火力突然變大', '計時和讀溫度沒有同時'] })),
+    graph: [{ ok: true, text: '（假 AI）兩條線都通過原點。' }, { ok: false, text: '（假 AI）縱軸沒有寫單位。' }], question: '（假 AI）水和甘油加熱時，火力都一樣嗎？', overall: '（假 AI）整體做得不錯。' });
   // 課前檢核填空：含「種類」「溫度」就算意思相同
   if (props.results) {
     const asks = [...String(body.messages[0].content.at(-1).text).matchAll(/【(\d+)】[\s\S]*?學生答案：(.*)/g)];

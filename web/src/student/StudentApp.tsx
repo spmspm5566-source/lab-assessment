@@ -2,9 +2,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.ts';
 import { Btn, Card, ErrorBox, Loading, Muted, Select, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
-import { CompareChart, DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
+import { CompareChart, DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type DiagnoseState, type Grade } from '../lab.tsx';
 import { Flow } from '../pics.tsx';
 import type { ChartCfg } from '../charts.tsx';
+import { DiagnoseStep } from './DiagnoseStep.tsx';
 import { PrelabStep, type GroupView, type PrelabState } from './PrelabStep.tsx';
 
 interface ExpItem { expId: string; title: string; tag: string; description: string; open: boolean; preOnly?: boolean; openFrom?: string; total: number; done: number; state: string; score: number | null }
@@ -46,12 +47,13 @@ function MyExps({ onOpen }: { onOpen: (id: string) => void }) {
 interface Round { uploadId: string; round: number; uploadedAt: string; photoCount: number; status: string; aiMode: boolean; result: Grade | null; retake?: { message: string; items: { name: string; comment: string }[] } | null }
 interface PhotoState { rounds: Round[]; canUpload: boolean; replace: boolean; roundsLeft: number; reason: string }
 interface Step {
-  id: string; type: 'info' | 'quiz' | 'photo' | 'reflect' | 'data' | 'prelab'; title: string; content: any;
+  id: string; type: 'info' | 'quiz' | 'photo' | 'reflect' | 'data' | 'prelab' | 'diagnose'; title: string; content: any;
   prelab?: PrelabState;
   questions?: { id: string; stem: string; options: string[]; points: number }[];
   photo?: PhotoState;
   reflect?: ReflectState;
   data?: DataState;
+  diagnose?: DiagnoseState;
   teamBy?: { name: string; at: string } | null;
 }
 /** 整組交：我的組（沒有組別時 group 空白） */
@@ -79,14 +81,14 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
   // 整組交的照片步驟：每 12 秒看組員有沒有新上傳（數據步驟由 DataStep 自己更新）
   const busyRef = useRef('');
   busyRef.current = busy;
-  const photoTeamId = x && cur !== 'result' && !x.submitted && x.steps[cur]?.type === 'photo' && x.steps[cur]?.content?.team ? x.steps[cur].id : '';
+  const photoTeamId = x && cur !== 'result' && !x.submitted && ['photo', 'diagnose'].includes(x.steps[cur]?.type) && x.steps[cur]?.content?.team ? x.steps[cur].id : '';
   useEffect(() => {
     if (!photoTeamId) return;
     const t = window.setInterval(async () => {
       if (busyRef.current || document.hidden) return;
       try {
         const e = await call<Exp>('getExp', { expId });
-        setX(v => v && { ...v, team: e.team, doneStepIds: e.doneStepIds, steps: v.steps.map(s => (s.id === photoTeamId ? e.steps.find(z => z.id === s.id) || s : s)) });
+        setX(v => v && { ...v, team: e.team, doneStepIds: e.doneStepIds, steps: v.steps.map(s => (s.id === photoTeamId || s.type === 'data' || s.type === 'diagnose' ? e.steps.find(z => z.id === s.id) || s : s)) });
       } catch { /* 下次再試 */ }
     }, 12_000);
     return () => clearInterval(t);
@@ -160,6 +162,11 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
           onNext={() => next(x.doneStepIds)} onSubmit={() => submitAll()} />}
         {st?.type === 'data' && <DataStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
           onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
+        {st?.type === 'diagnose' && st.diagnose && <DiagnoseStep key={st.id} title={<StepTitle no={cur as number} title={st.title} />} intro={st.content.intro} team={!!st.content.team} expId={x.expId} stepId={st.id}
+          d={st.diagnose} readOnly={x.submitted} blocked={!!st.content.team && !x.team?.group} isLast={cur === x.steps.length - 1} chart={<DiagnoseChart x={x} st={st} />} setBusy={setBusy}
+          reload={() => load(cur)} onData={() => load(x.steps.indexOf(dataOf(x, st)!))}
+          onDone={finish => (isLastStep(x, cur) ? submitAll(finish) : run('儲存中…', async () => { const r = await finish(); await load(cur); next(r.doneStepIds); }))} />}
+        {st?.type === 'diagnose' && !x.submitted && st.diagnose?.finished && <Btn className="mt-3 w-full" onClick={() => (isLastStep(x, cur) ? submitAll() : next(x.doneStepIds))}>{isLastStep(x, cur) ? '確認送出全部作答並查看分析 ✅' : '前往下一步 ➔'}</Btn>}
         {st?.type === 'prelab' && <PrelabStep key={st.id} st={st} no={cur as number} x={x} setBusy={setBusy} onNext={d => next(d)}
           update={p => setX(v => v && { ...v, ...(p.group !== undefined ? { group: p.group } : {}), ...(p.doneStepIds ? { doneStepIds: p.doneStepIds } : {}),
             steps: p.prelab ? v.steps.map(s => (s.id === st.id ? { ...s, prelab: p.prelab } : s)) : v.steps })} />}
@@ -175,7 +182,7 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
 function TeamBox({ t, st, ro, onChoose }: { t: TeamView | null; st: Step; ro: boolean; onChoose: (g: string) => void }) {
   const [changing, setChanging] = useState(false);
   const opts = [{ value: '', label: '請選擇…' }, ...Array.from({ length: t?.max || 8 }, (_, i) => ({ value: String(i + 1), label: '第 ' + (i + 1) + ' 組' }))];
-  const verb = st.type === 'photo' ? '上傳、重拍' : '填寫、修改';
+  const verb = st.type === 'photo' ? '上傳、重拍' : st.type === 'diagnose' ? '請 AI 老師診斷、選擇做法' : '填寫、修改';
   if (!t?.group) return (
     <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3">
       <b>👥 這一步整組交一份</b>
@@ -196,6 +203,7 @@ function TeamBox({ t, st, ro, onChoose }: { t: TeamView | null; st: Step; ro: bo
   );
 }
 
+const isLastStep = (x: Exp, cur: number | 'result') => cur === x.steps.length - 1;
 const StepTitle = ({ no, title }: { no: number; title: string }) => <h2 className="mb-3 text-lg font-bold"><span className="mr-2 rounded-lg bg-brand-soft px-2 py-0.5 text-sm text-brand">步驟 {no}</span>{title}</h2>;
 
 function InfoStep({ st, no, done, readOnly, busy, onNext }: { st: Step; no: number; done: boolean; readOnly: boolean; busy: boolean; onNext: () => void }) {
@@ -389,6 +397,23 @@ const nameOf = (label: string) => (label || '').replace(/[（(][^（）()]+[）)
 const drawFirst = (x: Exp) => (x.submitted ? undefined : x.steps.find(s => s.type === 'photo' && s.content.compare && !s.photo?.rounds.length));
 const ChartLocked = ({ st }: { st: Step }) => <p className="my-3 rounded-xl bg-slate-50 p-4 text-center text-muted">🔒 先自己在紀錄簿畫圖。完成「{st.title}」、上傳手繪圖後，就能看到電腦依你的數據畫的圖。</p>;
 
+/** 診斷步驟看的是前面最近的數據紀錄 */
+const dataOf = (x: Exp, diag: Step) => x.steps.slice(0, x.steps.indexOf(diag)).filter(s => s.type === 'data').at(-1);
+/** 有診斷步驟時：上傳手繪圖或診斷過後數據就鎖住，要在診斷步驟選更正／重做才能改（後端 diagnose.ts dataLock 同規則） */
+function dataLock(x: Exp, data: Step) {
+  const dg = x.steps.find(s => s.type === 'diagnose' && dataOf(x, s)?.id === data.id);
+  if (!dg?.diagnose) return null;
+  const d = dg.diagnose;
+  const drawn = x.steps.some(s => s.type === 'photo' && s.content.compare && s.photo?.rounds.length);
+  return { dg, revise: d.finished ? null : d.revise, locked: d.finished || (!d.revise && (d.runs.length > 0 || drawn)) };
+}
+function DiagnoseChart({ x, st }: { x: Exp; st: Step }) {
+  const s = dataOf(x, st);
+  if (!s?.data) return null;
+  if (drawFirst(x)) return <ChartLocked st={drawFirst(x)!} />;
+  return <div className="mx-auto my-3 max-w-xl"><CompareChart cfg={dataCfg(s, s.data)} deltaLabel={s.content.delta ? s.content.deltaLabel : ''} /></div>;
+}
+
 /** 數據步驟 → 圖表設定（學生畫面、推論頁共用） */
 function dataCfg(st: Step, d: DataState): ChartCfg {
   return { xLabel: st.content.xLabel, yLabel: st.content.yLabel, x: d.x, series: st.content.series.map((se: any, k: number) => ({
@@ -413,7 +438,8 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
   const [saved, setSaved] = useState('');
   const timer = useRef(0);
   const team = !!c.team;
-  const ro = x.submitted || (team && !x.team?.group);
+  const dl = dataLock(x, st);
+  const ro = x.submitted || (team && !x.team?.group) || !!dl?.locked;
   const custom = !!c.allowCustomX && !ro;
   const lock = drawFirst(x);
   const lastEdit = useRef(0);
@@ -478,6 +504,8 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
     <>
       <StepTitle no={no} title={st.title} />
       {c.intro && <div className="mb-3 rounded-xl bg-sky-50 p-3">📊 {c.intro}</div>}
+      {!x.submitted && dl?.locked && <p className="mb-3 rounded-xl bg-slate-100 p-3">🔒 原始數據已保留，這裡不能直接改。{dl.dg.diagnose?.finished ? '診斷已經完成。' : `要更正或重做，請到「${dl.dg.title}」選擇做法並寫下原因。`}</p>}
+      {!x.submitted && dl?.revise && <p className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3">{dl.revise.kind === 'redo' ? '🔁 重做實驗：請填入新的數據' : '✏️ 更正數字：只改抄錯或算錯的格子'}。改好後回到「{dl.dg.title}」再診斷一次。</p>}
       {delta && <p className="mb-2 text-center text-sm text-muted">🧮 {dn}＝這一格的{nameOf(c.yLabel) || '數值'} − 第一格（{x0}）的{nameOf(c.yLabel) || '數值'}；第一格填 0</p>}
       <div className="overflow-x-auto">
         <table className="mx-auto border-separate border-spacing-1">
@@ -511,10 +539,11 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
       {wrongCount > 0 && <p className="mt-1 text-center text-red-700">紅框的{dn}好像算錯了，再算一次：這格 − 第一格</p>}
       {custom && xs.length < 30 && <div className="mt-1 text-center"><Btn small kind="plain" onClick={addRow}>＋ 加一列</Btn></div>}
       {lock ? <ChartLocked st={lock} /> : <DataCharts cfg={dataCfg(st, state(xs, vals, dels))} deltaLabel={delta ? c.deltaLabel : ''} />}
+      {!x.submitted && dl?.locked && !isLast && x.doneStepIds.includes(st.id) && <Btn className="w-full" onClick={() => onNext(x.doneStepIds)}>前往下一步 ➔</Btn>}
       {!ro && <>
         <p className="mb-2 h-5 text-sm text-muted">{saved}</p>
         {isLast ? <Btn className="w-full bg-ok" onClick={finish}>確認送出全部作答並查看分析 ✅</Btn>
-          : <Btn className="w-full" onClick={finish}>{team ? '數據填好了（全組都算完成），前往下一步 ➔' : '數據填好了，前往下一步 ➔'}</Btn>}
+          : <Btn className="w-full" onClick={finish}>{dl?.revise ? '改好了，回到診斷 ➔' : team ? '數據填好了（全組都算完成），前往下一步 ➔' : '數據填好了，前往下一步 ➔'}</Btn>}
       </>}
     </>
   );

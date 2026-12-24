@@ -1,8 +1,8 @@
 // 照片批改：清單（依實驗／班級／狀態）→ 批改畫面（照片旋轉放大、規準按鈕、評語、AI 建議、鍵盤 1/2/3＋Enter）
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { call, loadPhotos } from '../api.ts';
 import { Btn, Card, ErrorBox, Input, Loading, Muted, Select, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
-import { AiBox, DataCharts, GradeBox, GradeTag, PhotoStrip, RES_COLOR, Tag, type AiResult, type Grade } from '../lab.tsx';
+import { AiBox, DataCharts, DataTable, GradeBox, GradeTag, PhotoStrip, RES_COLOR, Tag, type AiResult, type Grade } from '../lab.tsx';
 import type { ChartCfg } from '../charts.tsx';
 import type { ExpRow } from './Teacher.tsx';
 
@@ -246,23 +246,6 @@ function TeamPanel({ uploadId, team, max, published }: { uploadId: string; team:
           ))}
         </div>
       ))}
-    </div>
-  );
-}
-
-/** 學生數據小表格（老師批改時對照手繪圖） */
-function DataTable({ cfg, deltaLabel }: { cfg: ChartCfg; deltaLabel?: string }) {
-  return (
-    <div className="mt-2 overflow-x-auto">
-      <table className="text-sm">
-        <thead><tr><th className="border border-line bg-white px-2 py-1">{cfg.xLabel || 'X'}</th>{cfg.x.map((v, i) => <th key={i} className="border border-line bg-white px-2 py-1">{v}</th>)}</tr></thead>
-        <tbody>{cfg.series.map((s, k) => (
-          <Fragment key={k}>
-            <tr><td className="border border-line px-2 py-1 font-bold" style={{ color: s.color }}>{s.name}</td>{cfg.x.map((_, i) => <td key={i} className="border border-line px-2 py-1 text-center">{s.values[i] ?? '—'}</td>)}</tr>
-            {deltaLabel && <tr><td className="border border-line px-2 py-1 text-xs" style={{ color: s.color }}>{s.name} {deltaLabel}</td>{cfg.x.map((_, i) => <td key={i} className="border border-line bg-amber-50/60 px-2 py-1 text-center">{s.deltas?.[i] ?? '—'}</td>)}</tr>}
-          </Fragment>
-        ))}</tbody>
-      </table>
     </div>
   );
 }
