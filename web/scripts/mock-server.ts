@@ -36,11 +36,11 @@ function fakeAi(body: any) {
     const asks = [...String(body.messages[0].content.at(-1).text).matchAll(/【(\d+)】[\s\S]*?學生答案：(.*)/g)];
     return json({ results: asks.map(m => ({ no: Number(m[1]), ok: /種類|溫度/.test(m[2]) })) });
   }
-  if (props.questions) return json({ questions: [
-    { kind: 'single', stem: '（假 AI）這個實驗要探討什麼？', options: ['不同物質升溫快慢', '液體的重量', '燒杯的大小'], answer: 0, accepts: [], items: [], hint: '看實驗名稱' },
-    { kind: 'fill', stem: '（假 AI）操縱變因是＿＿＿＿。', options: [], answer: 0, accepts: ['物質種類', '液體種類'], items: [], hint: '什麼東西故意不一樣？' },
-    { kind: 'order', stem: '（假 AI）步驟排序', options: [], answer: 0, accepts: [], items: ['量取液體', '量初溫', '加熱並記錄', '畫圖'], hint: '' },
-  ] });
+  // 課前檢核出題：照【題目安排】逐題的題型回
+  if (props.questions) return json({ questions: [...String(body.messages[0].content.at(-1).text).matchAll(/^第 (\d+) 題｜題型：(\w+)/gm)].map(([, no, kind]) => ({
+    no: Number(no), kind, stem: kind === 'fill' ? '（假 AI）操縱變因是＿＿＿＿。' : kind === 'order' ? '（假 AI）步驟排序' : '（假 AI）操縱變因是什麼？', answer: 0, hint: '看實驗名稱',
+    options: kind === 'single' ? ['物質種類', '液體的重量', '燒杯的大小'] : [], accepts: kind === 'fill' ? ['物質種類', '液體種類'] : [], items: kind === 'order' ? ['量取液體', '量初溫', '加熱並記錄', '畫圖'] : [],
+  })) });
   if (props.items?.items?.properties?.prompt) return json({ items: [
     { prompt: '（假 AI）從數據可以推論出什麼？', multi: true, options: [{ text: '甘油升溫比水快', exclusive: false }, { text: '水的比熱較大', exclusive: false }, { text: '無法判斷', exclusive: true }] },
     { prompt: '（假 AI）結果符合預期嗎？', multi: false, options: [{ text: '符合', exclusive: false }, { text: '不符合', exclusive: false }, { text: '無法判斷', exclusive: true }] },
