@@ -30,7 +30,7 @@ export function Shell({ children, who, right, tabs, banner }: { children: ReactN
     <div className="min-h-dvh">
       <header className="app-header safe-top sticky top-0 z-30 border-b border-line bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-          <h1 className="text-lg font-bold">🧪 實驗評量</h1>
+          <h1 className="w-full text-base font-bold sm:w-auto sm:text-lg">🧪 AI 輔助自然科實驗探究與評量系統</h1>
           {who && <span className="min-w-0 flex-1 truncate text-sm text-muted">{who}</span>}
           <div className="ml-auto">{right}</div>
         </div>
