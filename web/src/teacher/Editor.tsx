@@ -250,10 +250,12 @@ function PrelabEditor({ st, i, exp, setStep }: { st: any; i: number; exp: EditEx
   const c = st.content;
   const setC = (f: (c: any) => void) => setStep(s => { f(s.content); return s; });
   const setQ = (j: number, f: (q: any) => void) => setC(cc => { f(cc.questions[j]); });
+  const kinds: string[] = c.draftKinds || ['single', 'order'];   // AI 出題要用的題型，跟著實驗存
   const draft = async () => {
-    if (!await ask('請 AI 依這個實驗的說明、數據紀錄表與拍照說明，產生課前檢核題目？會取代目前的題目（用 1 次 AI 額度）。', '產生')) return;
+    if (!kinds.length) return toast('請至少勾選一種題型');
+    if (!await ask(`請 AI 依這個實驗的說明、數據紀錄表與拍照說明，產生課前檢核題目（題型：${KIND.filter(k => kinds.includes(k.value)).map(k => k.label).join('、')}）？會取代目前的題目（用 1 次 AI 額度）。`, '產生')) return;
     setDrafting(true);
-    try { const qs = await call('prelabDraft', { exp }); setC(cc => { cc.questions = qs; }); toast('已產生草稿，請檢查答案後再儲存'); }
+    try { const qs = await call('prelabDraft', { exp, kinds }); setC(cc => { cc.questions = qs; }); toast('已產生草稿，請檢查答案後再儲存'); }
     catch (x) { toast(errMsg(x)); } finally { setDrafting(false); }
   };
   const KIND = [{ value: 'single', label: '單選' }, { value: 'fill', label: '填空' }, { value: 'order', label: '排序' }];
@@ -265,7 +267,14 @@ function PrelabEditor({ st, i, exp, setStep }: { st: any; i: number; exp: EditEx
       <label className="flex items-center gap-2">重答超過 <Input type="number" min={1} max={20} className="w-20" value={c.remindAfter} onChange={x => setC(cc => { cc.remindAfter = Number(x.target.value) || 3; })} /> 次還沒過，在監看頁提醒我</label>
       <label className="flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={c.aiFill !== false} onChange={x => setC(cc => { cc.aiFill = x.target.checked; })} /> 填空答案比對不到時請 AI 判斷意思是否相同</label>
     </div>
-    <div className="mt-3 flex flex-wrap items-center gap-2">
+    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <span className="text-sm font-medium text-muted">AI 出哪些題型：</span>
+      {KIND.map(k => (
+        <label key={k.value} className="flex min-h-11 items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={kinds.includes(k.value)}
+          onChange={x => setC(cc => { cc.draftKinds = KIND.map(o => o.value).filter(v => (v === k.value ? x.target.checked : kinds.includes(v))); })} /> {k.label}</label>
+      ))}
+    </div>
+    <div className="mt-1 flex flex-wrap items-center gap-2">
       <Btn small kind="plain" disabled={drafting} onClick={draft}>{drafting ? '🤖 AI 產生中，約 10～30 秒…' : '🤖 AI 產生題目草稿（用 1 次額度）'}</Btn>
       <span className="text-sm text-muted">涵蓋實驗目的、變因、器材與步驟順序、要記錄的數據</span>
     </div>
