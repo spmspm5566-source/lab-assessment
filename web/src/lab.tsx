@@ -29,7 +29,7 @@ export const StatusTag = ({ s }: { s: string }) => s === 'open' ? <Tag color="gr
 export const GradeTag = ({ s }: { s: string }) => s === 'pending' ? <Tag color="yellow">待批改</Tag> : s === 'draft' ? <Tag color="blue">已批改・未發佈</Tag> : <Tag color="green">已發佈</Tag>;
 
 // ---------- 折線圖：見 charts.tsx ----------
-export { LineChart, DataCharts } from './charts.tsx';
+export { LineChart, DataCharts, CompareChart } from './charts.tsx';
 
 // ---------- 批改結果 ----------
 export function GradeBox({ g }: { g: Grade | null | undefined }) {
@@ -99,7 +99,7 @@ function AiCompare({ ai, other, cross, ratio }: { ai: AiResult; other: AiOther; 
 
 // ---------- 照片 ----------
 /** 照片（可旋轉、放大）。load＝取得 data URL 陣列的函式 */
-export function PhotoStrip({ load, big }: { load: () => Promise<string[]>; big?: boolean }) {
+export function PhotoStrip({ load, big, wide }: { load: () => Promise<string[]>; big?: boolean; wide?: boolean }) {
   const [urls, setUrls] = useState<string[] | null>(null);
   const [err, setErr] = useState('');
   const [rot, setRot] = useState<number[]>([]);
@@ -116,8 +116,8 @@ export function PhotoStrip({ load, big }: { load: () => Promise<string[]>; big?:
   return (
     <div className="flex flex-wrap gap-3">
       {urls.map((u, k) => (
-        <div key={k} className={cx('flex min-w-0 flex-col items-center gap-1', big && 'w-full')}>
-          <div className={cx('flex items-center justify-center overflow-hidden rounded-lg border border-line bg-slate-50', big ? 'h-[60vh] w-full' : 'h-64 w-64')}>
+        <div key={k} className={cx('flex min-w-0 flex-col items-center gap-1', (big || wide) && 'w-full')}>
+          <div className={cx('flex items-center justify-center overflow-hidden rounded-lg border border-line bg-slate-50', big ? 'h-[60vh] w-full' : wide ? 'h-72 w-full sm:h-96' : 'h-64 w-64')}>
             <img src={u} alt={'照片 ' + (k + 1)} onClick={() => setZoom(u)} style={{ transform: `rotate(${rot[k] || 0}deg)` }}
               className="max-h-full max-w-full cursor-zoom-in object-contain transition-transform" />
           </div>

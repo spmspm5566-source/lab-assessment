@@ -19,9 +19,16 @@ export function nameOf(label: string) { return (label || '').replace(/[（(][^�
 const pointsOf = (cfg: ChartCfg, s: Series) => cfg.x.map((x, i) => [x, s.values[i]]).filter((p): p is [number, number] => ok(p[0]) && ok(p[1]));
 
 /** 最小平方法直線 y = a + b x；少於 2 點或 x 全相同回傳 null */
-export function fitLine(pts: [number, number][]) {
+export function fitLine(pts: [number, number][], x0?: number) {
   const n = pts.length;
   if (n < 2) return null;
+  // 變化量（如上升溫度）的直線一定從起點 (x0, 0) 出發，和紀錄簿「直線要通過原點」一致
+  if (x0 !== undefined) {
+    const d = pts.reduce((t, p) => t + (p[0] - x0) ** 2, 0);
+    if (!d) return null;
+    const b = pts.reduce((t, p) => t + (p[0] - x0) * p[1], 0) / d;
+    return { a: -b * x0, b };
+  }
   const mx = pts.reduce((t, p) => t + p[0], 0) / n, my = pts.reduce((t, p) => t + p[1], 0) / n;
   const sxx = pts.reduce((t, p) => t + (p[0] - mx) ** 2, 0);
   if (!sxx) return null;
@@ -33,11 +40,11 @@ export function fitLine(pts: [number, number][]) {
  * 離趨勢線特別遠的點：拿掉這個點、用其他點畫直線，看它離線多遠。
  * 超過「其他點的離散程度 × 3」而且超過整張圖 Y 範圍的 8% 才算（避免數據很整齊時一點點偏差就被圈）。至少 4 個點才判斷。
  */
-export function outliers(pts: [number, number][], yRange: number) {
+export function outliers(pts: [number, number][], yRange: number, x0?: number) {
   if (pts.length < 4) return pts.map(() => false);
   return pts.map((p, i) => {
     const rest = pts.filter((_, k) => k !== i);
-    const f = fitLine(rest);
+    const f = fitLine(rest, x0);
     if (!f) return false;
     const res = rest.map(q => q[1] - (f.a + f.b * q[0]));
     const sd = rest.length > 2 ? Math.sqrt(res.reduce((t, r) => t + r * r, 0) / (rest.length - 2)) : 0;
@@ -56,16 +63,17 @@ function stepOf(xs: number[]) {
 }
 
 /** 每條線的趨勢：直線、偏離點的圈、斜率文字 */
-export function trends(cfg: ChartCfg) {
+export function trends(cfg: ChartCfg, fromStart = false) {
   const all = cfg.series.flatMap(s => pointsOf(cfg, s).map(p => p[1]));
   const yRange = all.length ? Math.max(...all) - Math.min(...all) : 0;
   const xs = cfg.x.filter(ok);
   const step = stepOf(xs);
+  const x0 = fromStart && ok(cfg.x[0]) ? cfg.x[0] : undefined;
   const xu = unitOf(cfg.xLabel), yu = unitOf(cfg.yLabel);
   return cfg.series.map((s, k) => {
     const pts = pointsOf(cfg, s);
-    const fit = fitLine(pts);
-    const flags = outliers(pts, yRange);
+    const fit = fitLine(pts, x0);
+    const flags = outliers(pts, yRange, x0);
     const per = fit ? fit.b * step : 0;
     const text = fit ? `${s.name || '第 ' + (k + 1) + ' 條'}　約每 ${fmt(step)}${xu ? ' ' + xu : ''} ${per >= 0 ? '+' : '−'}${fmt(Math.abs(per))}${yu ? ' ' + yu : ''}` : '';
     return { name: s.name, color: colorOf(s, k), pts, fit, flags, text };
@@ -145,8 +153,8 @@ export function LineChart({ cfg, label = '折線圖' }: { cfg: ChartCfg | null |
 }
 
 /** 趨勢圖：原始數據點＋每條線的最適合直線（虛線）＋斜率；離線特別遠的點用該線顏色圈起來 */
-export function TrendChart({ cfg }: { cfg: ChartCfg }) {
-  const tr = trends(cfg);
+export function TrendChart({ cfg, fromStart }: { cfg: ChartCfg; fromStart?: boolean }) {
+  const tr = trends(cfg, fromStart);
   const anyFlag = tr.some(t => t.flags.some(Boolean));
   const legend = <>
     {tr.map((t, k) => <span key={k} className="inline-flex items-center gap-1.5"><Swatch color={t.color} dashed />{t.text || (t.name || '（未命名）') + '　點不夠，還畫不出趨勢線'}</span>)}
@@ -197,7 +205,13 @@ export function DataCharts({ cfg, deltaLabel }: { cfg: ChartCfg; deltaLabel?: st
     <div className="my-3 grid gap-3 lg:grid-cols-2">
       <Titled title={`📈 ${yn}折線圖`}><LineChart cfg={base} /></Titled>
       <Titled title={`📈 ${dn}折線圖`}><LineChart cfg={dcfg} /></Titled>
-      <Titled title={`📏 ${dn}趨勢圖（最適合的直線）`} className="lg:col-span-2 lg:mx-auto lg:w-1/2"><div className="my-3"><TrendChart cfg={dcfg} /></div></Titled>
+      <Titled title={`📏 ${dn}趨勢圖（最適合的直線）`} className="lg:col-span-2 lg:mx-auto lg:w-1/2"><div className="my-3"><TrendChart cfg={dcfg} fromStart /></div></Titled>
     </div>
   );
+}
+
+/** 和手繪圖對照用的一張圖：數據點＋最適合直線；有變化量就畫變化量（直線從原點出發） */
+export function CompareChart({ cfg, deltaLabel }: { cfg: ChartCfg; deltaLabel?: string }) {
+  return deltaLabel ? <TrendChart fromStart cfg={{ ...cfg, title: '', yLabel: deltaLabel, series: cfg.series.map(s => ({ ...s, values: s.deltas || [] })) }} />
+    : <TrendChart cfg={{ ...cfg, title: '' }} />;
 }

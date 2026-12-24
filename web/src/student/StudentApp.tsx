@@ -2,7 +2,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, compressImage, photosOf, uploadPhotos, type Pick } from '../api.ts';
 import { Btn, Card, ErrorBox, Loading, Muted, Select, cx, errMsg, fmtTime, useLoad, useUi } from '../ui.tsx';
-import { DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
+import { CompareChart, DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, PhotoStrip, Tag, type Grade } from '../lab.tsx';
+import { Flow } from '../pics.tsx';
 import type { ChartCfg } from '../charts.tsx';
 import { PrelabStep, type GroupView, type PrelabState } from './PrelabStep.tsx';
 
@@ -203,7 +204,8 @@ function InfoStep({ st, no, done, readOnly, busy, onNext }: { st: Step; no: numb
   return (
     <>
       <StepTitle no={no} title={st.title} />
-      <div className="stem rounded-xl bg-amber-50 p-4">{st.content.text}</div>
+      {st.content.text && <div className="stem rounded-xl bg-amber-50 p-4">{st.content.text}</div>}
+      {st.content.cards?.length > 0 && <Flow cards={st.content.cards} />}
       <label className="my-4 flex cursor-pointer items-center gap-2 rounded-xl bg-slate-50 p-3">
         <input type="checkbox" className="h-5 w-5" checked={ack} disabled={done} onChange={e => setAck(e.target.checked)} /> 我已閱讀全部資訊
       </label>
@@ -383,6 +385,10 @@ const str = (v: number | null | undefined) => (v === null || v === undefined ? '
 const unitOf = (label: string) => /[（(]([^（）()]+)[）)]\s*$/.exec(label || '')?.[1] || '';
 const nameOf = (label: string) => (label || '').replace(/[（(][^（）()]+[）)]\s*$/, '').trim();
 
+/** 有「手繪圖對照」步驟時，手繪圖還沒上傳就先不給看電腦畫的圖（避免照抄）；回傳還沒上傳的那一步 */
+const drawFirst = (x: Exp) => (x.submitted ? undefined : x.steps.find(s => s.type === 'photo' && s.content.compare && !s.photo?.rounds.length));
+const ChartLocked = ({ st }: { st: Step }) => <p className="my-3 rounded-xl bg-slate-50 p-4 text-center text-muted">🔒 先自己在紀錄簿畫圖。完成「{st.title}」、上傳手繪圖後，就能看到電腦依你的數據畫的圖。</p>;
+
 /** 數據步驟 → 圖表設定（學生畫面、推論頁共用） */
 function dataCfg(st: Step, d: DataState): ChartCfg {
   return { xLabel: st.content.xLabel, yLabel: st.content.yLabel, x: d.x, series: st.content.series.map((se: any, k: number) => ({
@@ -409,6 +415,7 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
   const team = !!c.team;
   const ro = x.submitted || (team && !x.team?.group);
   const custom = !!c.allowCustomX && !ro;
+  const lock = drawFirst(x);
   const lastEdit = useRef(0);
   const state = (a: string[], v: string[][], d: string[][]): DataState => ({ x: a.map(t => toNum(t) ?? NaN), values: v.map(row => row.map(toNum)), deltas: d.map(row => row.map(toNum)) });
   const args = (a: string[], v: string[][], d: string[][]) => ({ expId: x.expId, stepId: st.id, ...(c.allowCustomX ? { x: a } : {}), values: v, ...(delta ? { deltas: d } : {}) });
@@ -503,7 +510,7 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
       </div>
       {wrongCount > 0 && <p className="mt-1 text-center text-red-700">紅框的{dn}好像算錯了，再算一次：這格 − 第一格</p>}
       {custom && xs.length < 30 && <div className="mt-1 text-center"><Btn small kind="plain" onClick={addRow}>＋ 加一列</Btn></div>}
-      <DataCharts cfg={dataCfg(st, state(xs, vals, dels))} deltaLabel={delta ? c.deltaLabel : ''} />
+      {lock ? <ChartLocked st={lock} /> : <DataCharts cfg={dataCfg(st, state(xs, vals, dels))} deltaLabel={delta ? c.deltaLabel : ''} />}
       {!ro && <>
         <p className="mb-2 h-5 text-sm text-muted">{saved}</p>
         {isLast ? <Btn className="w-full bg-ok" onClick={finish}>確認送出全部作答並查看分析 ✅</Btn>
@@ -516,22 +523,23 @@ function DataStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
 /** 推論頁上方：學生自己的折線圖、趨勢圖與最近一次上傳的紀錄頁照片 */
 function RecordView({ x }: { x: Exp }) {
   const data = x.steps.filter(s => s.type === 'data' && s.data && s.data.values.some(r => r.some(v => v !== null)));
-  const photos = x.steps.filter(s => s.type === 'photo').map(s => s.photo?.rounds.at(-1)).filter((r): r is Round => !!r);
+  const photos = x.steps.filter(s => s.type === 'photo').flatMap(s => { const r = s.photo?.rounds.at(-1); return r ? [{ title: s.title, r }] : []; });
   if (!data.length && !photos.length) return null;
+  const lock = drawFirst(x);
   return (
     <details open className="mb-4 rounded-xl border border-line bg-slate-50/60 p-3">
       <summary className="cursor-pointer font-bold">📊 我的數據與紀錄頁（看著它們回答）</summary>
-      {data.map(s => <DataCharts key={s.id} cfg={dataCfg(s, s.data!)} deltaLabel={s.content.delta ? s.content.deltaLabel : ''} />)}
-      {photos.map(r => <div key={r.uploadId} className="mt-2"><div className="mb-1 text-sm font-bold text-muted">📷 紀錄頁照片（第 {r.round} 次上傳）</div><LatestPhotos uploadId={r.uploadId} at={r.uploadedAt} /></div>)}
+      {lock && data.length > 0 ? <ChartLocked st={lock} /> : data.map(s => <DataCharts key={s.id} cfg={dataCfg(s, s.data!)} deltaLabel={s.content.delta ? s.content.deltaLabel : ''} />)}
+      {photos.map(({ title, r }) => <div key={r.uploadId} className="mt-2"><div className="mb-1 text-sm font-bold text-muted">📷 {title}（第 {r.round} 次上傳）</div><LatestPhotos uploadId={r.uploadId} at={r.uploadedAt} /></div>)}
     </details>
   );
 }
 
 /** 最近一次上傳的照片直接顯示（換照片後 at 會變，重新載入） */
-function LatestPhotos({ uploadId, at }: { uploadId: string; at: string }) {
+function LatestPhotos({ uploadId, at, wide }: { uploadId: string; at: string; wide?: boolean }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const load = useMemo(() => () => photosOf(uploadId), [uploadId, at]);
-  return <PhotoStrip load={load} />;
+  return <PhotoStrip load={load} wide={wide} />;
 }
 
 function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }: {
@@ -556,6 +564,7 @@ function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }:
   };
   const ready = picks.filter(Boolean).length === c.photoCount;
   const done = x.doneStepIds.includes(st.id);
+  const compare = c.compare ? x.steps.filter(s => s.type === 'data' && s.data?.values.some(row => row.some(v => v !== null))) : [];
   // 最近一次上傳放最上面、照片直接顯示；下面是上傳區，更早的上傳排在最後
   const latest = ph.rounds[ph.rounds.length - 1];
   const older = ph.rounds.slice(0, -1).reverse();
@@ -574,7 +583,16 @@ function PhotoStep({ st, no, x, isLast, setBusy, onUploaded, onNext, onSubmit }:
           {r.retake.items.length > 0 && <ul className="mt-1 list-disc pl-5 text-sm">{r.retake.items.map((it, k) => <li key={k}><b>{it.name}</b>：{it.comment}</li>)}</ul>}
         </div>
       )}
-      {isLatest && <div className="mt-2"><LatestPhotos uploadId={r.uploadId} at={r.uploadedAt} /></div>}
+      {isLatest && (compare.length ? (
+        <div className="mt-2 rounded-xl bg-sky-50 p-3">
+          <b>🔍 對照看看：你畫的圖和電腦畫的圖一樣嗎？</b>
+          <div className="mt-2 grid gap-3 lg:grid-cols-2">
+            <div className="min-w-0"><div className="mb-1 text-sm font-bold text-muted">✏️ 我的手繪圖</div><LatestPhotos wide uploadId={r.uploadId} at={r.uploadedAt} /></div>
+            <div className="grid min-w-0 gap-3">{compare.map(s => <div key={s.id} className="min-w-0"><div className="mb-1 text-sm font-bold text-muted">💻 電腦依我的數據畫的圖</div><CompareChart cfg={dataCfg(s, s.data!)} deltaLabel={s.content.delta ? s.content.deltaLabel : ''} /></div>)}</div>
+          </div>
+          <ul className="mt-2 list-disc pl-5 text-[15px]"><li>兩個軸的名稱、單位和刻度對不對？</li><li>每個點的位置和電腦的一樣嗎？</li><li>哪一條線比較陡？直線的走向一樣嗎？</li></ul>
+        </div>
+      ) : <div className="mt-2"><LatestPhotos uploadId={r.uploadId} at={r.uploadedAt} /></div>)}
       {r.status === 'published' ? <GradeBox g={r.result} /> : !r.retake && <Muted className="mt-1">已上傳成功，老師批改後會在這裡顯示結果。</Muted>}
     </div>
   );

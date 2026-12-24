@@ -5,6 +5,7 @@ import { Btn, Card, Input, Muted, Select, cx, errMsg, useLoad, useUi } from '../
 import { AiBox, GradeBox, LETTERS, LineChart, MODE_TEXT, STRICT_TEXT, type AiResult } from '../lab.tsx';
 import { blankQuestion } from './Teacher.tsx';
 import { PALETTE } from '../charts.tsx';
+import { Flow, Pic, PIC_OPTIONS } from '../pics.tsx';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface EditExp {
@@ -77,6 +78,8 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
     for (const st of e.steps) {
       const ch = st.content?.chart;
       if (ch && (!ch.x.every(num) || ch.series.some((s: any) => ch.x.some((_: unknown, i: number) => !num(s.values[i]))))) return toast(`「${st.title}」的參考圖還有空格或不是數字的值`);
+      if (st.type === 'info' && st.content.cards?.some((c: any) => !c.text.trim())) return toast(`「${st.title}」的流程圖有一格沒寫說明`);
+      if (st.type === 'photo' && st.content.compare && !e.steps.slice(0, e.steps.indexOf(st)).some(s => s.type === 'data')) return toast(`「${st.title}」是手繪關係圖，前面要有「數據紀錄」步驟`);
       if (st.type === 'data' && !st.content.x.every(num)) return toast(`「${st.title}」的 X 軸還有空格`);
       if (st.type === 'data' && st.content.series.some((s: any) => !s.name.trim())) return toast(`「${st.title}」有資料線沒寫名稱`);
     }
@@ -136,10 +139,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
             <Btn small kind="danger" onClick={async () => { if (await ask(`確定刪除「${st.title || '步驟 ' + i}」？`, '刪除', true)) setE(v => ({ ...v, steps: v.steps.filter((_, k) => k !== i) })); }}>刪除</Btn>
           </div>}>
           <label className={label}>標題</label><Input value={st.title} onChange={x => setStep(i, s => ({ ...s, title: x.target.value }))} />
-          {st.type === 'info' && <>
-            <label className={label}>內容（學生需勾選「我已閱讀」）</label>
-            <textarea className={area} rows={9} value={st.content.text} onChange={x => setStep(i, s => ({ ...s, content: { text: x.target.value } }))} />
-          </>}
+          {st.type === 'info' && <InfoEditor st={st} setStep={f => setStep(i, f)} />}
           {st.type === 'quiz' && <QuizEditor st={st} i={i} setStep={f => setStep(i, f)} />}
           {st.type === 'photo' && <PhotoEditor st={st} setStep={f => setStep(i, f)} />}
           {st.type === 'data' && <DataEditor st={st} setStep={f => setStep(i, f)} />}
@@ -158,6 +158,40 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
       </div>
     </div>
   );
+}
+
+/** 說明頁：文字＋流程圖（一格一個步驟，可選內建裝置圖） */
+function InfoEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) => void }) {
+  const cards: any[] = st.content.cards || [];
+  const [preview, setPreview] = useState(false);
+  const setCards = (f: (c: any[]) => void) => setStep(s => { s.content.cards ||= []; f(s.content.cards); return s; });
+  return <>
+    <label className={label}>內容（學生需勾選「我已閱讀」）</label>
+    <textarea className={area} rows={cards.length ? 5 : 9} value={st.content.text} onChange={x => setStep(s => ({ ...s, content: { ...s.content, text: x.target.value } }))} />
+    <label className={label}>實驗流程圖（選填，一格一個步驟，顯示在文字下方）</label>
+    {cards.map((c, k) => (
+      <div key={k} className="mb-2 flex flex-wrap items-start gap-3 rounded-xl bg-slate-50 p-3 sm:flex-nowrap">
+        <div className="w-36 shrink-0"><b>第 {k + 1} 格</b>
+          <Select value={c.pic || ''} onChange={v => setCards(cc => { cc[k].pic = v; })} options={PIC_OPTIONS} />
+          <Pic id={c.pic} className="mt-1 w-full rounded-lg bg-white" />
+        </div>
+        <div className="min-w-0 flex-1 basis-60">
+          <textarea className={area} rows={2} value={c.text} placeholder="這一步要做什麼" onChange={x => setCards(cc => { cc[k].text = x.target.value; })} />
+          <Input className="mt-1" value={c.note || ''} placeholder="⚠️ 提醒（選填）" onChange={x => setCards(cc => { cc[k].note = x.target.value; })} />
+          <div className="mt-2 flex gap-1">
+            <Btn small kind="plain" disabled={k === 0} onClick={() => setCards(cc => { cc.splice(k - 1, 0, cc.splice(k, 1)[0]); })}>↑</Btn>
+            <Btn small kind="plain" disabled={k === cards.length - 1} onClick={() => setCards(cc => { cc.splice(k + 1, 0, cc.splice(k, 1)[0]); })}>↓</Btn>
+            <Btn small kind="danger" onClick={() => setCards(cc => { cc.splice(k, 1); })}>刪除</Btn>
+          </div>
+        </div>
+      </div>
+    ))}
+    <div className="flex flex-wrap gap-2">
+      {cards.length < 12 && <Btn small kind="plain" onClick={() => setCards(cc => { cc.push({ pic: '', text: '', note: '' }); })}>＋ 流程圖一格</Btn>}
+      {cards.length > 0 && <Btn small kind="plain" onClick={() => setPreview(v => !v)}>{preview ? '收起預覽' : '👀 預覽學生看到的流程圖'}</Btn>}
+    </div>
+    {preview && cards.length > 0 && <Flow cards={cards} />}
+  </>;
 }
 
 function QuizEditor({ st, i, setStep }: { st: any; i: number; setStep: (f: (s: any) => any) => void }) {
@@ -446,6 +480,7 @@ function PhotoEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) =
       <Select label="批改方式" value={c.gradingMode} onChange={v => setC(cc => { cc.gradingMode = v; })} options={Object.entries(MODE_TEXT).map(([value, l]) => ({ value, label: l }))} />
     </div>
     <label className="mt-3 flex items-center gap-2 rounded-xl bg-violet-50 p-3"><input type="checkbox" className="h-5 w-5" checked={!!c.team} onChange={x => setC(cc => { cc.team = x.target.checked; })} /> <span>👥 整組交一份<span className="block text-sm text-muted">組內任一人上傳、重拍，全組看到同一份；老師批一次套用全組，可在批改頁對個人改分；請假的組員不給分。</span></span></label>
+    <label className="mt-2 flex items-center gap-2 rounded-xl bg-sky-50 p-3"><input type="checkbox" className="h-5 w-5" checked={!!c.compare} onChange={x => setC(cc => { cc.compare = x.target.checked; })} /> <span>✏️ 這一步是手繪關係圖<span className="block text-sm text-muted">學生上傳手繪圖之前，看不到電腦依數據畫的圖；上傳後兩張圖並排對照。要放在「數據紀錄」後面。</span></span></label>
     {c.gradingMode !== 'manual' && (
       <div className="mt-2 grid gap-x-3 sm:grid-cols-[12rem_1fr]">
         <div><label className={label}>寬鬆度（給 AI 的標準）</label><Select value={c.strictness} onChange={v => setC(cc => { cc.strictness = v; })} options={Object.entries(STRICT_TEXT).map(([value, l]) => ({ value, label: l }))} /></div>
