@@ -6,6 +6,7 @@ import { CompareChart, DataCharts, GradeBox, LETTERS, LineChart, PhotoModal, Pho
 import { Flow } from '../pics.tsx';
 import type { ChartCfg } from '../charts.tsx';
 import { DiagnoseStep } from './DiagnoseStep.tsx';
+import { HintBox, type Hints, type OpenHint } from './HintBox.tsx';
 import { PrelabStep, type GroupView, type PrelabState } from './PrelabStep.tsx';
 
 interface ExpItem { expId: string; title: string; tag: string; description: string; open: boolean; preOnly?: boolean; openFrom?: string; total: number; done: number; state: string; score: number | null }
@@ -54,6 +55,7 @@ interface Step {
   reflect?: ReflectState;
   data?: DataState;
   diagnose?: DiagnoseState;
+  hints?: Hints;
   teamBy?: { name: string; at: string } | null;
 }
 /** 整組交：我的組（沒有組別時 group 空白） */
@@ -119,6 +121,12 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
     });
   };
   const st = cur === 'result' ? null : x.steps[cur];
+  /** 打開下一層提示；老師關掉或已送出就沒有按鈕 */
+  const hintFor = (s: Step): OpenHint | undefined => (x.submitted || s.content.hints === false ? undefined
+    : (key, have, draft) => run(have ? '' : 'AI 老師正在想提示，請稍等…', async () => {
+      const r = await call<{ hints: Hints }>('hintOpen', { expId, stepId: s.id, key, have, draft });
+      setX(v => v && { ...v, steps: v.steps.map(z => (z.id === s.id ? { ...z, hints: r.hints } : z)) });
+    }));
   const chooseTeam = (g: string) => run('', async () => { await call('teamGroup', { expId, group: Number(g) }); await load(cur); toast('已加入第 ' + g + ' 組'); });
 
   return (
@@ -163,14 +171,14 @@ function ExpView({ expId, onBack }: { expId: string; onBack: () => void }) {
         {st?.type === 'data' && <DataStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
           onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
         {st?.type === 'diagnose' && st.diagnose && <DiagnoseStep key={st.id} title={<StepTitle no={cur as number} title={st.title} />} intro={st.content.intro} team={!!st.content.team} expId={x.expId} stepId={st.id}
-          d={st.diagnose} readOnly={x.submitted} blocked={!!st.content.team && !x.team?.group} isLast={cur === x.steps.length - 1} chart={<DiagnoseChart x={x} st={st} />} setBusy={setBusy}
+          d={st.diagnose} hints={st.hints} onHint={hintFor(st)} readOnly={x.submitted} blocked={!!st.content.team && !x.team?.group} isLast={cur === x.steps.length - 1} chart={<DiagnoseChart x={x} st={st} />} setBusy={setBusy}
           reload={() => load(cur)} onData={() => load(x.steps.indexOf(dataOf(x, st)!))}
           onDone={finish => (isLastStep(x, cur) ? submitAll(finish) : run('儲存中…', async () => { const r = await finish(); await load(cur); next(r.doneStepIds); }))} />}
         {st?.type === 'diagnose' && !x.submitted && st.diagnose?.finished && <Btn className="mt-3 w-full" onClick={() => (isLastStep(x, cur) ? submitAll() : next(x.doneStepIds))}>{isLastStep(x, cur) ? '確認送出全部作答並查看分析 ✅' : '前往下一步 ➔'}</Btn>}
         {st?.type === 'prelab' && <PrelabStep key={st.id} st={st} no={cur as number} x={x} setBusy={setBusy} onNext={d => next(d)}
           update={p => setX(v => v && { ...v, ...(p.group !== undefined ? { group: p.group } : {}), ...(p.doneStepIds ? { doneStepIds: p.doneStepIds } : {}),
             steps: p.prelab ? v.steps.map(s => (s.id === st.id ? { ...s, prelab: p.prelab } : s)) : v.steps })} />}
-        {st?.type === 'reflect' && <ReflectStep key={st.id} st={st} no={cur as number} x={x} setX={setX} isLast={cur === x.steps.length - 1} setBusy={setBusy}
+        {st?.type === 'reflect' && <ReflectStep key={st.id} st={st} no={cur as number} x={x} setX={setX} onHint={hintFor(st)} isLast={cur === x.steps.length - 1} setBusy={setBusy}
           onNext={d => next(d)} onSubmit={before => submitAll(before)} />}
       </Card>
       {busy && <div className="fixed inset-0 z-50 grid place-items-center bg-black/30"><div className="max-w-xs rounded-2xl bg-white p-5 text-center shadow-xl"><div className="mb-2 text-3xl">⏳</div>{busy}</div></div>}
@@ -289,8 +297,8 @@ type Texts = Record<string, string>;
 interface ReflectState { picks: Picks; texts: Texts; feedback: { at: string; text: string }[]; aiLeft: number }
 
 /** 實驗推論：每題可勾選（互斥選項會清掉其他勾選）也可自己寫；自動暫存；可請 AI 對照照片給回饋 */
-function ReflectStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
-  st: Step; no: number; x: Exp; setX: (f: (v: Exp | null) => Exp | null) => void; isLast: boolean; setBusy: (s: string) => void;
+function ReflectStep({ st, no, x, setX, onHint, isLast, setBusy, onNext, onSubmit }: {
+  st: Step; no: number; x: Exp; setX: (f: (v: Exp | null) => Exp | null) => void; onHint?: OpenHint; isLast: boolean; setBusy: (s: string) => void;
   onNext: (done: string[]) => void; onSubmit: (before: () => Promise<unknown>) => void;
 }) {
   const { toast } = useUi();
@@ -363,6 +371,7 @@ function ReflectStep({ st, no, x, setX, isLast, setBusy, onNext, onSubmit }: {
           </div>
           <textarea className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3 py-2" rows={2} maxLength={500} disabled={ro}
             placeholder={ro ? '' : '也可以自己寫你的看法（選填）'} value={texts[it.id] || ''} onChange={e => write(it.id, e.target.value)} />
+          <HintBox hint={st.hints?.[it.id]} label={`第 ${j + 1} 題`} onOpen={onHint && (have => onHint(it.id, have, { picks, texts }))} />
         </div>
       ))}
       {rs.feedback.length > 0 && (

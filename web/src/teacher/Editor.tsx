@@ -154,6 +154,7 @@ export function Editor({ exp: init, onClose }: { exp: EditExp; onClose: (saved: 
           {st.type === 'diagnose' && <>
             <label className={label}>頁首說明（顯示給學生）</label>
             <textarea className={area} rows={3} value={st.content.intro} onChange={x => setStep(i, s => ({ ...s, content: { ...s.content, intro: x.target.value } }))} />
+            <HintSwitch on={st.content.hints !== false} where="寫說明的兩格" set={v => setStep(i, s => ({ ...s, content: { ...s.content, hints: v } }))} />
             <Muted className="mt-1">不計分。放在「數據紀錄」和手繪圖後面。系統先用趨勢線找出可疑的點，AI 老師說明哪裡正確、可能的原因。有可疑點時學生要三選一：更正抄錯或算錯的數字、重做實驗、時間不夠寫說明（必填）；最多診斷 3 次（每次用 1 次 AI 額度）。學生上傳手繪圖後數據就鎖住，要寫原因才能改，每一版數據都會留給你看（實驗清單的「🩺 診斷」）。數據紀錄設成整組交時，診斷也是整組一份。</Muted>
           </>}
           {st.type === 'reflect' && <ReflectEditor st={st} exp={e} setStep={f => setStep(i, f)} />}
@@ -265,6 +266,7 @@ function ReflectEditor({ st, exp, setStep }: { st: any; exp: EditExp; setStep: (
     <label className={label}>頁首說明（顯示給學生）</label>
     <textarea className={area} rows={2} value={c.intro} onChange={x => setC(cc => { cc.intro = x.target.value; })} />
     <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={c.aiFeedback !== false} onChange={x => setC(cc => { cc.aiFeedback = x.target.checked; })} /> 學生可以按「請 AI 看看」（AI 對照他上傳的紀錄頁照片給回饋，每人最多 2 次）</label>
+    <HintSwitch on={c.hints !== false} where="每一題" set={v => setC(cc => { cc.hints = v; })} />
     <Muted className="mt-1">不計分。學生每題可勾選（可複選）也可自己寫；勾了「互斥」選項（如「無」「無法判斷」）就不能再勾別的。</Muted>
     <div className="mt-3 flex flex-wrap items-center gap-2">
       <Btn small kind="plain" disabled={drafting} onClick={draft}>{drafting ? '🤖 AI 產生中，約 10～30 秒…' : '🤖 AI 產生選項草稿（用 1 次額度）'}</Btn>
@@ -531,4 +533,9 @@ function PhotoEditor({ st, setStep }: { st: any; setStep: (f: (s: any) => any) =
       </div>
     )}
   </>;
+}
+
+/** 分層提示開關（診斷、推論共用） */
+function HintSwitch({ on, where, set }: { on: boolean; where: string; set: (v: boolean) => void }) {
+  return <label className="mt-3 flex items-center gap-2"><input type="checkbox" className="h-5 w-5 shrink-0" checked={on} onChange={x => set(x.target.checked)} /> 學生答不出來可以按「💡 給我提示」（{where}最多 3 層：給方向、縮小範圍、句子開頭；不給答案、不扣分，每題用 1 次 AI 額度，報表看得到用到第幾層）</label>;
 }

@@ -3,13 +3,15 @@ import { Fragment, useState } from 'react';
 import { call } from '../api.ts';
 import { Btn, ErrorBox, Loading, Modal, Muted, Select, copyTsv, useLoad, useUi } from '../ui.tsx';
 import { Tag } from '../lab.tsx';
+import { HintList, type Hints } from '../student/HintBox.tsx';
 
 interface Item { id: string; prompt: string; multi: boolean; options: { text: string; exclusive: boolean }[] }
-interface Ans { picks: Record<string, number[]>; texts: Record<string, string>; feedback: string[]; done: boolean }
+interface Ans { picks: Record<string, number[]>; texts: Record<string, string>; feedback: string[]; hints: Hints; done: boolean }
 interface Row { key: string; cls: string; seat: string; name: string; state: string; answers: Record<string, Ans> }
 interface Report { title: string; classes: string[]; steps: { stepId: string; title: string; items: Item[] }[]; rows: Row[] }
 
 const chosen = (it: Item, a?: Ans) => (a?.picks[it.id] || []).map(n => it.options[n]?.text).filter(Boolean);
+const levels = (it: Item, a?: Ans) => a?.hints?.[it.id]?.shown.length || 0;
 const answered = (it: Item, a?: Ans) => !!((a?.picks[it.id] || []).length || a?.texts[it.id]);
 
 export function ReflectReport({ expId, onClose }: { expId: string; onClose: () => void }) {
@@ -22,11 +24,11 @@ export function ReflectReport({ expId, onClose }: { expId: string; onClose: () =
   const copy = async () => {
     if (!d) return;
     const head = ['班級', '座號', '姓名', '狀態'];
-    d.steps.forEach(st => st.items.forEach((_it, j) => head.push(`${st.title} 第${j + 1}題（勾選）`, `${st.title} 第${j + 1}題（自己寫）`)));
+    d.steps.forEach(st => st.items.forEach((_it, j) => head.push(`${st.title} 第${j + 1}題（勾選）`, `${st.title} 第${j + 1}題（自己寫）`, `${st.title} 第${j + 1}題（用到第幾層提示）`)));
     d.steps.forEach(st => head.push(`${st.title}（AI 回饋）`));
     const body = rows.map(r => {
       const line: (string | number)[] = [r.cls, r.seat, r.name, r.state === 'submitted' ? '已送出' : r.state === 'in_progress' ? '作答中' : '未開始'];
-      d.steps.forEach(st => st.items.forEach(it => line.push(chosen(it, r.answers[st.stepId]).join('；'), r.answers[st.stepId]?.texts[it.id] || '')));
+      d.steps.forEach(st => st.items.forEach(it => line.push(chosen(it, r.answers[st.stepId]).join('；'), r.answers[st.stepId]?.texts[it.id] || '', levels(it, r.answers[st.stepId]))));
       d.steps.forEach(st => line.push((r.answers[st.stepId]?.feedback || []).join(' ／ ')));
       return line;
     });
@@ -66,6 +68,7 @@ export function ReflectReport({ expId, onClose }: { expId: string; onClose: () =
                         );
                       })}
                     </div>
+                    {rows.some(r => levels(it, r.answers[st.stepId])) && <Muted className="mt-2">💡 用過提示：{[1, 2, 3].map(n => `到第 ${n} 層 ${rows.filter(r => levels(it, r.answers[st.stepId]) === n).length} 人`).join('、')}</Muted>}
                     {writers.length > 0 && (
                       <details className="mt-2">
                         <summary className="cursor-pointer text-sm text-brand">✍️ 自己寫的 {writers.length} 則</summary>
@@ -81,26 +84,28 @@ export function ReflectReport({ expId, onClose }: { expId: string; onClose: () =
         <h3 className="mb-2 font-bold">逐人作答</h3>
         <div className="overflow-x-auto">
           <table className="tbl">
-            <thead><tr><th>班級</th><th>座號</th><th>姓名</th><th>推論</th><th>AI 回饋</th></tr></thead>
+            <thead><tr><th>班級</th><th>座號</th><th>姓名</th><th>推論</th><th>AI 回饋</th><th>提示</th></tr></thead>
             <tbody>{rows.map(r => {
               const all = d.steps.flatMap(st => st.items.map(it => answered(it, r.answers[st.stepId])));
               const cnt = all.filter(Boolean).length, fb = d.steps.reduce((t, st) => t + (r.answers[st.stepId]?.feedback.length || 0), 0);
+              const hn = d.steps.reduce((t, st) => t + st.items.reduce((n, it) => n + levels(it, r.answers[st.stepId]), 0), 0);
               const isOpen = open === r.key;
               return (
                 <Fragment key={r.key}>
-                  <tr className={cnt ? 'cursor-pointer hover:bg-slate-50' : ''} onClick={() => cnt && setOpen(isOpen ? '' : r.key)}>
+                  <tr className={cnt || hn ? 'cursor-pointer hover:bg-slate-50' : ''} onClick={() => (cnt || hn) && setOpen(isOpen ? '' : r.key)}>
                     <td>{r.cls}</td><td>{r.seat}</td><td>{r.name}</td>
-                    <td>{cnt ? <><Tag color={cnt === all.length ? 'green' : 'yellow'}>{cnt}/{all.length} 題</Tag> <span className="text-sm text-brand">{isOpen ? '收合 ▲' : '看作答 ▼'}</span></> : <span className="text-muted">—</span>}</td>
-                    <td>{fb ? fb + ' 次' : '—'}</td>
+                    <td>{cnt || hn ? <><Tag color={cnt === all.length ? 'green' : 'yellow'}>{cnt}/{all.length} 題</Tag> <span className="text-sm text-brand">{isOpen ? '收合 ▲' : '看作答 ▼'}</span></> : <span className="text-muted">—</span>}</td>
+                    <td>{fb ? fb + ' 次' : '—'}</td><td>{hn ? '💡 ' + hn + ' 層' : '—'}</td>
                   </tr>
                   {isOpen && (
-                    <tr><td colSpan={5} className="bg-slate-50">
+                    <tr><td colSpan={6} className="bg-slate-50">
                       {d.steps.map(st => (
                         <div key={st.stepId} className="mb-2">
                           {st.items.map((it, j) => (
                             <div key={it.id} className="mb-1 text-sm">
                               <b>{j + 1}. {it.prompt}</b><br />
                               勾選：{chosen(it, r.answers[st.stepId]).join('；') || '—'}{r.answers[st.stepId]?.texts[it.id] && <><br />自己寫：{r.answers[st.stepId].texts[it.id]}</>}
+                              <HintList hint={r.answers[st.stepId]?.hints?.[it.id]} />
                             </div>
                           ))}
                           {(r.answers[st.stepId]?.feedback || []).map((f, k) => <div key={k} className="mt-1 rounded-lg bg-blue-50 p-2 text-sm">🤖 AI 回饋 {k + 1}：{f}</div>)}

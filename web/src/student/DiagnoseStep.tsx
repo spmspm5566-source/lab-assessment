@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import { call } from '../api.ts';
 import { Btn, Muted, cx, errMsg, fmtTime, useUi } from '../ui.tsx';
+import { HintBox, type Hints, type OpenHint } from './HintBox.tsx';
 import type { DiagnoseRun, DiagnoseState } from '../lab.tsx';
 
 export const KIND_TEXT: Record<string, string> = { fix: '✏️ 更正抄錯或算錯的數字', redo: '🔁 重做實驗' };
@@ -38,8 +39,8 @@ export function RunView({ run }: { run: DiagnoseRun }) {
   );
 }
 
-export function DiagnoseStep({ title, intro, team, expId, stepId, d, readOnly, blocked, isLast, chart, setBusy, reload, onData, onDone }: {
-  title: ReactNode; intro: string; team: boolean; expId: string; stepId: string; d: DiagnoseState; readOnly: boolean; blocked: boolean; isLast: boolean; chart: ReactNode;
+export function DiagnoseStep({ title, intro, team, expId, stepId, d, hints, onHint, readOnly, blocked, isLast, chart, setBusy, reload, onData, onDone }: {
+  title: ReactNode; intro: string; team: boolean; expId: string; stepId: string; d: DiagnoseState; hints?: Hints; onHint?: OpenHint; readOnly: boolean; blocked: boolean; isLast: boolean; chart: ReactNode;
   setBusy: (s: string) => void; reload: () => Promise<void>; onData: () => Promise<void>; onDone: (finish: () => Promise<{ doneStepIds: string[] }>) => void;
 }) {
   const { toast, ask } = useUi();
@@ -69,6 +70,8 @@ export function DiagnoseStep({ title, intro, team, expId, stepId, d, readOnly, b
     }
     onDone(() => call('diagnoseFinish', { expId, stepId, missed, variable }));
   };
+  // 每次診斷的數據不同，提示各自一份（後端 key＝欄位#第幾次）
+  const hintBox = (key: string, label: string) => <HintBox hint={hints?.[key + '#' + d.runs.length]} label={label} onOpen={onHint && (have => onHint(key, have, { missed, variable }))} />;
   const finishBtn = <Btn className={cx('w-full', isLast && 'bg-ok')} onClick={finish}>{isLast ? '確認送出全部作答並查看分析 ✅' : '完成診斷，前往下一步 ➔'}</Btn>;
   const choices = [
     { id: 'fix', name: KIND_TEXT.fix, note: '紀錄簿寫對、但輸入錯了，或是算錯' },
@@ -123,10 +126,10 @@ export function DiagnoseStep({ title, intro, team, expId, stepId, d, readOnly, b
           )}
           {kind === 'explain' && run.suspects.length > 0 && (
             <div className="mt-3 grid gap-3">
-              <label className="font-medium">做實驗時少考慮了什麼？
-                <textarea className={cx(area, 'mt-1 font-normal')} rows={2} maxLength={500} value={missed} onChange={e => setMissed(e.target.value)} /></label>
-              <label className="font-medium">哪個變因沒有控制好？它怎麼影響你的數據？
-                <textarea className={cx(area, 'mt-1 font-normal')} rows={2} maxLength={500} value={variable} onChange={e => setVariable(e.target.value)} /></label>
+              <div><label className="font-medium">做實驗時少考慮了什麼？
+                <textarea className={cx(area, 'mt-1 font-normal')} rows={2} maxLength={500} value={missed} onChange={e => setMissed(e.target.value)} /></label>{hintBox('missed', '少考慮了什麼')}</div>
+              <div><label className="font-medium">哪個變因沒有控制好？它怎麼影響你的數據？
+                <textarea className={cx(area, 'mt-1 font-normal')} rows={2} maxLength={500} value={variable} onChange={e => setVariable(e.target.value)} /></label>{hintBox('variable', '哪個變因沒控制好')}</div>
               {finishBtn}
             </div>
           )}
